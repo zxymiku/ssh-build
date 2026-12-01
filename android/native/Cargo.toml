@@ -1,0 +1,13 @@
+[package]
+name = "ssh-build-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ssh-build-core = { path = "../../core" }
+jni = "=0.21.1"
+serde_json = "=1.0.151"
