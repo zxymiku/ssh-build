@@ -25,6 +25,7 @@ jobs:
             cd package
             sha256sum --check app-debug.apk.sha256
             mv app-debug.apk ssh-build-android-0.1.0-preview.apk
+            rm app-debug.apk.sha256
             sha256sum ssh-build-android-0.1.0-preview.apk > ssh-build-android-0.1.0-preview.apk.sha256
           )
           cat > release-notes.md <<'NOTES'
@@ -44,5 +45,8 @@ jobs:
           gh release download "$RELEASE_TAG" --dir check --pattern '*.apk' --pattern '*.sha256'
           cmp package/ssh-build-android-0.1.0-preview.apk check/ssh-build-android-0.1.0-preview.apk
           cmp package/ssh-build-android-0.1.0-preview.apk.sha256 check/ssh-build-android-0.1.0-preview.apk.sha256
+          if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq 'app-debug.apk.sha256'; then
+            gh release delete-asset "$RELEASE_TAG" app-debug.apk.sha256 --yes
+          fi
           gh release edit "$RELEASE_TAG" --draft=false
           gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,assets:[.assets[].name]}'
