@@ -1,0 +1,48 @@
+name: Publish Android preview
+on:
+  push:
+    branches: [publish-android-v0.1.0]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: v0.1.0-android-preview.1
+      SOURCE_COMMIT: 4b59fc700b4aa7017f97076b9ae3b72e1ce3f3a8
+    steps:
+      - name: Publish verified Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir package check
+          gh run download 46817531679 --name ssh-build-android-debug --dir package
+          (
+            cd package
+            sha256sum --check app-debug.apk.sha256
+            mv app-debug.apk ssh-build-android-0.1.0-preview.apk
+            sha256sum ssh-build-android-0.1.0-preview.apk > ssh-build-android-0.1.0-preview.apk.sha256
+          )
+          cat > release-notes.md <<'NOTES'
+          SSH Build Android 0.1.0 技术预览版，含 arm64-v8a 和 x86_64。
+
+          新版加入独立的连接配置页、SSH 终端和文件工作区。APK 采用调试签名。附件同时提供 SHA-256 校验文件。
+
+          GitHub Actions 已验证编译、Lint、APK 签名和 16 KB 对齐。Android 15 模拟器已验证配置和主机指纹保存、SSH 命令回显、SFTP 目录读取及窄屏表单。
+
+          [构建记录](https://github.com/zxymiku/ssh-build/actions/runs/46817531679) · [模拟器验证](https://github.com/zxymiku/ssh-build/actions/runs/46818171637)
+          NOTES
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" package/*.apk package/*.sha256 \
+              --target "$SOURCE_COMMIT" --draft --prerelease \
+              --title "SSH Build Android 0.1.0 Preview" --notes-file release-notes.md
+          fi
+          gh release download "$RELEASE_TAG" --dir check --pattern '*.apk' --pattern '*.sha256'
+          cmp package/ssh-build-android-0.1.0-preview.apk check/ssh-build-android-0.1.0-preview.apk
+          cmp package/ssh-build-android-0.1.0-preview.apk.sha256 check/ssh-build-android-0.1.0-preview.apk.sha256
+          gh release edit "$RELEASE_TAG" --draft=false
+          gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,assets:[.assets[].name]}'
