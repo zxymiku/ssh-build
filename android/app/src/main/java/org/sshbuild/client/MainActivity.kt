@@ -417,11 +417,13 @@ class MainActivity : Activity() {
     private val poll = object : Runnable {
         override fun run() {
             if (activeTrust == null) {
+                var needsRender = false
                 monitor@ for (session in sessions) {
                     if (!session.live) continue
                     var changed = false
                     for (index in 0 until 8) {
                         val event = Native.poll(session.id)?.let(::JSONObject) ?: break
+                        needsRender = needsRender || session === current
                         when (event.getString("type")) {
                             "trust" -> { confirmTrust(session, event); break@monitor }
                             "connected" -> {
@@ -464,7 +466,7 @@ class MainActivity : Activity() {
                     }
                     if (changed) session.content = Native.transcript(session.id).orEmpty()
                 }
-                render()
+                if (needsRender) render()
             }
             handler.postDelayed(this, if (sessions.any { it.live }) 50 else 400)
         }
@@ -868,7 +870,7 @@ class MainActivity : Activity() {
                 if (session.ready) "正在等待远端输出…" else session.status
             }
             val changedSession = renderedSession != session.id
-            if (changedSession || terminal.text != output) {
+            if (changedSession || !TextUtils.equals(terminal.text, output)) {
                 val atEnd = changedSession || !terminalScroll.canScrollVertically(1)
                 val offset = terminalScroll.scrollY
                 terminal.text = output
