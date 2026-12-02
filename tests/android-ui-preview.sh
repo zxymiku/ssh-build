@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
 apk=android/app/build/outputs/apk/debug/app-debug.apk
 image='system-images;android-35;google_apis;x86_64'
 for manager in "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager; do
   [[ -x "$manager" ]] && break
 done
 test -x "$manager"
-"$manager" --sdk_root="$ANDROID_HOME" --install emulator platform-tools "$image"
+(
+  set +o pipefail
+  yes | "$manager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+)
+"$manager" --sdk_root="$ANDROID_HOME" --install emulator platform-tools "$image" > "$RUNNER_TEMP/sdk-install.log" || {
+  tail -60 "$RUNNER_TEMP/sdk-install.log"
+  exit 1
+}
 test -c /dev/kvm
 sudo chown "$(id -u)" /dev/kvm
 
@@ -16,6 +24,12 @@ export ANDROID_SERIAL=emulator-5554
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
 mkdir -p "$ANDROID_AVD_HOME" build/ui-preview
 printf 'no\n' | "$(dirname "$manager")/avdmanager" --silent create avd --force -n ssh-build-ui -k "$image"
+config="$ANDROID_AVD_HOME/ssh-build-ui.avd/config.ini"
+sed -i '/^disk\.dataPartition\.size=/d' "$config"
+printf "\ndisk.dataPartition.size=2048M\n" >> "$config"
+(cd "$(dirname "$apk")" && sha256sum --check app-debug.apk.sha256)
+df -h "$ANDROID_AVD_HOME"
+adb start-server
 "$ANDROID_HOME/emulator/emulator" -avd ssh-build-ui -port 5554 -no-window -no-audio \
   -no-boot-anim -no-snapshot -gpu swiftshader -accel on -memory 2048 -cores 2 \
   > "$RUNNER_TEMP/ssh-build-emulator.log" 2>&1 &
@@ -23,6 +37,14 @@ emulator_pid=$!
 fixture_pid=
 cleanup() {
   local result=$?
+  for screen in home editor terminal files compact; do
+    local screenshot="build/ui-preview/$screen.png"
+    if [[ -s "$screenshot" ]]; then
+      echo "UI_SCREEN $screen BEGIN"
+      base64 -w 6000 "$screenshot"
+      echo "UI_SCREEN $screen END"
+    fi
+  done
   if [[ "$result" != 0 ]]; then
     tail -100 "$RUNNER_TEMP/ssh-build-emulator.log"
     if [[ -f "$RUNNER_TEMP/ssh-build-fixture.log" ]]; then
@@ -35,10 +57,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-timeout 120 adb wait-for-device
 booted=
-for attempt in $(seq 1 60); do
-  if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
+for attempt in $(seq 1 90); do
+  kill -0 "$emulator_pid"
+  if [[ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
     booted=1
     break
   fi
@@ -77,8 +99,3 @@ port="$(cat "$SSH_BUILD_FIXTURE_PORT")"
 adb reverse "tcp:$port" "tcp:$port"
 python3 tests/android_ui_preview.py "$port"
 
-for screen in home editor terminal files compact; do
-  echo "UI_SCREEN $screen BEGIN"
-  base64 -w 6000 "build/ui-preview/$screen.png"
-  echo "UI_SCREEN $screen END"
-done

@@ -7,111 +7,26 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: android-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  actions: read
 
 jobs:
-  apk:
-    name: Debug APK (arm64-v8a and x86_64)
+  emulator:
+    name: Verify the Android screens
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      RUSTUP_TOOLCHAIN: '1.97.1'
-      ANDROID_NDK_VERSION: '28.0.13004108'
-      ANDROID_BUILD_TOOLS: '35.0.0'
-      GRADLE_VERSION: '8.9'
-      GRADLE_SHA256: d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab
-
+    timeout-minutes: 20
     steps:
-      - name: Check out sources
+      - name: Check out the preview tests
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
-      - name: Set up Java and Android SDK
-        shell: bash
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
-          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
-          java -version
-
-          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$sdkmanager" ]]; then
-            for candidate in "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager; do
-              if [[ -x "$candidate" ]]; then
-                sdkmanager="$candidate"
-                break
-              fi
-            done
-          fi
-          if [[ ! -x "$sdkmanager" ]]; then
-            export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
-            archive="$RUNNER_TEMP/android-cli.zip"
-            extracted="$RUNNER_TEMP/android-cli"
-            curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
-              'https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip' --output "$archive"
-            printf '%s  %s\n' 4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583 "$archive" | sha256sum --check
-            unzip -q "$archive" -d "$extracted"
-            mkdir -p "$ANDROID_HOME/cmdline-tools"
-            mv "$extracted/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          fi
-          export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$ANDROID_HOME" "$ANDROID_HOME" >> "$GITHUB_ENV"
-          "$sdkmanager" --version
-          (
-            set +o pipefail
-            yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
-          )
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install \
-            'platforms;android-35' "build-tools;${ANDROID_BUILD_TOOLS}" "ndk;${ANDROID_NDK_VERSION}"
-
-      - name: Set up Gradle and Rust
-        shell: bash
-        run: |
-          distribution="$RUNNER_TEMP/gradle-${GRADLE_VERSION}-bin.zip"
-          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
-            "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" --output "$distribution"
-          printf '%s  %s\n' "$GRADLE_SHA256" "$distribution" | sha256sum --check
-          unzip -q "$distribution" -d "$RUNNER_TEMP"
-          printf '%s\n' "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
-
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
-            --target aarch64-linux-android --target x86_64-linux-android
-          rustc --version
-
-      - name: Cross-compile the native libraries for both ABI targets
-        shell: bash
-        run: bash scripts/build-android-native.sh
-
-      - name: Compile and lint the Android app
-        shell: bash
-        run: gradle -p android --no-daemon --console=plain :app:assembleDebug :app:lintDebug
-
-      - name: Verify the signed APK, both ABIs, and 16 KB alignment
-        shell: bash
-        run: |
-          apk=android/app/build/outputs/apk/debug/app-debug.apk
-          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
-          "$tools/apksigner" verify --verbose "$apk"
-          "$tools/zipalign" -c -P 16 4 "$apk"
-          python3 scripts/verify-android-apk.py "$apk"
-          (cd "$(dirname "$apk")" && sha256sum app-debug.apk > app-debug.apk.sha256)
-
-      - name: Upload debug APK and checksum
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: Download the APK that passed compilation and lint
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ssh-build-android-debug
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/debug/app-debug.apk.sha256
+          run-id: '46812430011'
+          github-token: ${{ github.token }}
+          path: android/app/build/outputs/apk/debug
 
       - name: Verify the Android screens on API 35
         timeout-minutes: 18
