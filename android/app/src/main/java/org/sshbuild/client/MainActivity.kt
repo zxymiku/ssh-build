@@ -21,6 +21,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
@@ -156,7 +157,7 @@ class MainActivity : Activity() {
             background = shape(R.color.terminal, 16)
             clipToOutline = true
             isFillViewport = true
-            addView(terminal, ScrollView.LayoutParams(-1, -2))
+            addView(terminal, FrameLayout.LayoutParams(-1, -2))
             addOnLayoutChangeListener { view, l, t, r, b, oldL, oldT, oldR, oldB ->
                 if (r - l != oldR - oldL || b - t != oldB - oldT) {
                     terminalSize = ((view.width - dp(24)) / terminal.paint.measureText("M")).toInt().coerceAtLeast(1) to
