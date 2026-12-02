@@ -3,21 +3,19 @@ package org.sshbuild.client
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
-import android.text.InputFilter
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.ArrayAdapter
 import android.widget.EditText
@@ -26,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -52,15 +51,37 @@ class MainActivity : Activity() {
     private var pickerSession: Session? = null
     private var pickerRemote: String? = null
     private lateinit var location: String
+    private enum class Page { CONNECTIONS, EDITOR, SESSIONS }
+
+    private data class SavedConnection(val host: String, val port: Int, val username: String, val protocol: Int)
+
+    private var page = Page.CONNECTIONS
+    private var renderedSession: Long? = null
+    private var editing: SavedConnection? = null
+    private lateinit var root: LinearLayout
+    private lateinit var navigation: LinearLayout
+    private lateinit var connectionsTab: Button
+    private lateinit var sessionsTab: Button
+    private lateinit var connectionsPage: ScrollView
     private lateinit var form: ScrollView
-    private lateinit var formAction: Button
+    private lateinit var sessionsPage: FrameLayout
+    private lateinit var savedRows: LinearLayout
+    private lateinit var deleteProfileAction: Button
     private lateinit var protocolAction: Button
     private lateinit var host: EditText
     private lateinit var port: EditText
     private lateinit var user: EditText
     private lateinit var secret: EditText
+    private lateinit var keyControls: View
     private lateinit var keyAction: Button
+    private lateinit var clearKeyAction: Button
+    private lateinit var emptySession: View
+    private lateinit var sessionWorkspace: LinearLayout
+    private lateinit var sessionPicker: Button
+    private lateinit var sessionTitle: TextView
+    private lateinit var sessionProtocol: TextView
     private lateinit var status: TextView
+    private lateinit var terminalPane: LinearLayout
     private lateinit var terminalScroll: ScrollView
     private lateinit var terminal: TextView
     private lateinit var input: EditText
@@ -70,131 +91,234 @@ class MainActivity : Activity() {
     private lateinit var forwardAction: Button
     private lateinit var files: LinearLayout
     private lateinit var filePath: EditText
-    private lateinit var fileRows: ListView
-    private lateinit var fileAdapter: ArrayAdapter<String>
+    private lateinit var emptyFiles: TextView
+    private lateinit var fileAdapter: ArrayAdapter<JSONObject>
     private lateinit var fileControls: List<View>
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         location = noBackupFilesDir.resolve("settings.json").absolutePath
-        val root = column().apply { setBackgroundColor(color(R.color.surface)) }
+        root = column().apply {
+            setBackgroundColor(color(R.color.surface))
+            isFocusableInTouchMode = true
+        }
         root.setOnApplyWindowInsetsListener { view, insets ->
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 val system = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
-                view.setPadding(system.left + dp(16), system.top + dp(8), system.right + dp(16), maxOf(system.bottom, ime.bottom) + dp(8))
+                view.setPadding(system.left, system.top, system.right, maxOf(system.bottom, ime.bottom))
             } else {
                 @Suppress("DEPRECATION")
-                view.setPadding(insets.systemWindowInsetLeft + dp(16), insets.systemWindowInsetTop + dp(8),
-                    insets.systemWindowInsetRight + dp(16), insets.systemWindowInsetBottom + dp(8))
+                view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
             }
             insets
         }
         @Suppress("DEPRECATION")
         if (android.os.Build.VERSION.SDK_INT < 35) window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        val header = row()
-        header.addView(label("SSH Build", 24f).apply { setTypeface(null, Typeface.BOLD) }, weight())
-        formAction = button("快速连接") { setFormVisible(form.visibility != View.VISIBLE) }
-        header.addView(formAction)
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+
+        val header = row().apply { setPadding(dp(20), dp(12), dp(20), dp(12)) }
+        header.addView(mark(">_").apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+            LinearLayout.LayoutParams(dp(42), dp(42)))
+        header.addView(label("SSH Build", 23f, strong = true), LinearLayout.LayoutParams(-2, -2).apply {
+            marginStart = dp(12)
+        })
         root.addView(header)
 
-        form = ScrollView(this).apply { isFillViewport = true }
+        navigation = row().apply {
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = shape(R.color.surface_container, 26)
+        }
+        connectionsTab = button("连接") { navigate(Page.CONNECTIONS) }
+        sessionsTab = button("会话") { navigate(Page.SESSIONS) }
+        navigation.addView(connectionsTab, weight())
+        navigation.addView(sessionsTab, weight(6))
+        root.addView(navigation, below(4).apply {
+            marginStart = dp(20)
+            marginEnd = dp(20)
+            bottomMargin = dp(14)
+        })
+
+        connectionsPage = connectionsView()
+        form = editorView()
+        sessionsPage = sessionsView()
+        val body = FrameLayout(this)
+        for (pageView in listOf(connectionsPage, form, sessionsPage)) {
+            body.addView(pageView, FrameLayout.LayoutParams(-1, -1, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        }
+        body.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val availableWidth = right - left
+            if (availableWidth != oldRight - oldLeft && availableWidth > 0) {
+                for (pageView in listOf(connectionsPage, form, sessionsPage)) {
+                    val maximum = if (pageView === sessionsPage) dp(1100) else dp(660)
+                    pageView.layoutParams = (pageView.layoutParams as FrameLayout.LayoutParams).apply {
+                        this.width = minOf(availableWidth, maximum)
+                    }
+                }
+            }
+        }
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(root)
+        refreshProfiles()
+        navigate(Page.CONNECTIONS)
+    }
+
+    private fun connectionsView(): ScrollView {
+        val content = column().apply { setPadding(dp(20), 0, dp(20), dp(24)) }
+        val card = column().apply {
+            background = shape(R.color.surface_feature, 22, R.color.divider)
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+        }
+        card.addView(label("连接到服务器", 28f, strong = true))
+        card.addView(label("SSH  ·  SFTP  ·  FTP  ·  FTPS", 14f, R.color.on_surface_variant), below(8))
+        card.addView(button("＋ 新建连接", true) { openEditor() }, below(22))
+        content.addView(card)
+        content.addView(label("已保存连接", 20f, strong = true), below(26))
+        savedRows = column()
+        content.addView(savedRows, below(12))
+        return scroll(content)
+    }
+
+    private fun editorView(): ScrollView {
+        val content = column().apply { setPadding(dp(20), dp(8), dp(20), dp(24)) }
+        val bar = row()
+        bar.addView(button("‹ 返回") { navigate(Page.CONNECTIONS) })
+        bar.addView(label("连接设置", 23f, strong = true), weight(12))
+        content.addView(bar)
+
         val fields = column().apply {
-            background = shape(R.color.surface_container, 16)
-            setPadding(dp(16), dp(12), dp(16), dp(8))
+            background = shape(R.color.surface_container, 20, R.color.divider)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
         }
-        host = edit("主机或 IP", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, 253)
-        port = edit("端口", InputType.TYPE_CLASS_NUMBER, 5).apply { setText("22") }
-        val address = row()
-        address.addView(host, weight())
-        address.addView(port, LinearLayout.LayoutParams(dp(76), dp(48)).apply { marginStart = dp(8) })
-        fields.addView(address)
-        user = edit("用户名", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 255)
-        secret = edit("密码或密钥口令", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, 2048).apply {
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            isSaveEnabled = false
-        }
-        fields.addView(user, spaced())
-        fields.addView(secret, spaced())
-        val keyRow = row()
-        keyAction = button("选择私钥") { pickKey() }
-        protocolAction = button("SSH ▾") {
+        protocolAction = button("SSH  ▾") {
             AlertDialog.Builder(this).setTitle("连接协议").setSingleChoiceItems(protocols, mode) { dialog, selected ->
                 setProtocol(selected, true)
                 dialog.dismiss()
-            }.show()
-        }
-        keyRow.addView(protocolAction, weight())
-        keyRow.addView(keyAction, weight())
-        keyRow.addView(button("清除") { clearKey() })
-        fields.addView(keyRow, spaced())
-        val formButtons = row()
-        formButtons.addView(button("连接", true, ::connect), weight())
-        formButtons.addView(button("保存") { saveProfile(false) })
-        formButtons.addView(button("已保存连接", action = ::showProfiles))
-        fields.addView(formButtons, spaced())
-        form.addView(fields)
-        root.addView(form, LinearLayout.LayoutParams(-1, dp(282)))
+            }.setNegativeButton("取消", null).show()
+        }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
+        fields.addView(labeled("协议", protocolAction))
 
-        val section = row()
-        status = label("未连接", 14f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        section.addView(status, weight())
-        forwardAction = button("转发", action = ::showForward)
-        section.addView(forwardAction)
-        section.addView(button("切换会话", action = ::showSessions))
-        root.addView(section)
-        terminal = TextView(this).apply {
-            setTextColor(color(R.color.on_terminal))
-            typeface = Typeface.MONOSPACE
-            textSize = 14f
-            setTextIsSelectable(true)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            text = "连接到主机后，远端 Shell 输出将在这里显示。"
+        host = edit("服务器地址", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, 253)
+        port = edit("端口", InputType.TYPE_CLASS_NUMBER, 5).apply { setText("22") }
+        val address = row().apply { gravity = Gravity.TOP }
+        address.addView(labeled("主机或 IP", host), weight())
+        address.addView(labeled("端口", port), LinearLayout.LayoutParams(dp(84), -2).apply { marginStart = dp(12) })
+        fields.addView(address, below(14))
+
+        user = edit("账号", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 255)
+        secret = edit("当前连接的密码", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, 2048).apply {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            isSaveEnabled = false
         }
-        terminalScroll = ScrollView(this).apply {
-            background = shape(R.color.terminal, 16)
+        fields.addView(labeled("用户名", user), below(14))
+        fields.addView(labeled("密码或密钥口令", secret), below(14))
+
+        val keys = row()
+        keyAction = button("选择私钥") { pickKey() }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
+        clearKeyAction = button("清除") { clearKey() }.apply { visibility = View.GONE }
+        keys.addView(keyAction, weight())
+        keys.addView(clearKeyAction, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        keyControls = labeled("SSH 私钥 · 可选", keys)
+        fields.addView(keyControls, below(14))
+        content.addView(fields, below(14))
+
+        val actions = row()
+        actions.addView(button("保存配置") { saveProfile() }, weight())
+        actions.addView(button("连接", true, ::connect), weight(10))
+        content.addView(actions, below(16))
+        deleteProfileAction = button("删除已保存的连接", action = ::removeProfile)
+        content.addView(deleteProfileAction, below(12))
+        return scroll(content)
+    }
+
+    private fun sessionsView(): FrameLayout = FrameLayout(this).apply {
+        setPadding(dp(16), 0, dp(16), dp(10))
+        emptySession = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = shape(R.color.surface_container, 22, R.color.divider)
+            setPadding(dp(20), dp(28), dp(20), dp(22))
+            addView(mark(">_").apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+                LinearLayout.LayoutParams(dp(52), dp(52)))
+            addView(label("暂无会话", 23f, strong = true), centeredBelow(14))
+            addView(button("新建连接", true) { openEditor() }, centeredBelow(18))
+        }
+        addView(emptySession, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        sessionWorkspace = column()
+        sessionWorkspace.addView(sessionHeader())
+        terminalPane = terminalView()
+        sessionWorkspace.addView(terminalPane, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(10) })
+        files = fileView()
+        sessionWorkspace.addView(files, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(10) })
+        addView(sessionWorkspace, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun sessionHeader(): View {
+        val header = column().apply {
+            background = shape(R.color.surface_container, 18, R.color.divider)
+            setPadding(dp(14), dp(11), dp(14), dp(6))
+        }
+        val title = row()
+        sessionProtocol = pill("")
+        sessionTitle = label("", 17f, strong = true).apply { singleLine(TextUtils.TruncateAt.MIDDLE) }
+        title.addView(sessionProtocol)
+        title.addView(sessionTitle, weight(10))
+        header.addView(title)
+        status = label("", 13f, R.color.on_surface_variant).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        header.addView(status, below(5))
+
+        val actions = row()
+        sessionPicker = button("切换会话", action = ::showSessions)
+        forwardAction = button("端口转发", action = ::showForward)
+        stopAction = button("断开", action = ::disconnect)
+        for (action in listOf(sessionPicker, forwardAction, stopAction)) {
+            actions.addView(action, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        }
+        header.addView(actions, below(6))
+        return header
+    }
+
+    private fun terminalView(): LinearLayout = column().apply {
+        val panel = column().apply {
+            background = shape(R.color.terminal, 18, R.color.divider)
             clipToOutline = true
+        }
+        val header = row().apply {
+            setBackgroundColor(color(R.color.surface_container))
+            setPadding(dp(14), 0, dp(6), 0)
+        }
+        header.addView(label("终端", 14f, strong = true), weight())
+        interruptAction = button("Ctrl+C") { send(byteArrayOf(3)) }
+        header.addView(interruptAction)
+        panel.addView(header)
+
+        terminal = label("", 14f, R.color.on_terminal).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        terminalScroll = scroll(terminal).apply {
             isFillViewport = true
-            addView(terminal, FrameLayout.LayoutParams(-1, -2))
             addOnLayoutChangeListener { view, l, t, r, b, oldL, oldT, oldR, oldB ->
-                if (r - l != oldR - oldL || b - t != oldB - oldT) {
-                    terminalSize = ((view.width - dp(24)) / terminal.paint.measureText("M")).toInt().coerceAtLeast(1) to
-                        ((view.height - dp(24)) / terminal.lineHeight).coerceAtLeast(1)
+                if (view.width > 0 && view.height > 0 && (r - l != oldR - oldL || b - t != oldB - oldT)) {
+                    terminalSize = ((view.width - dp(28)) / terminal.paint.measureText("M")).toInt().coerceAtLeast(1) to
+                        ((view.height - dp(28)) / terminal.lineHeight).coerceAtLeast(1)
                     resizeCurrent()
                 }
             }
         }
-        root.addView(terminalScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        files = column()
-        val directory = row()
-        filePath = edit("远端路径", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 4096)
-        directory.addView(filePath, weight())
-        val openPath = button("打开路径") { current?.let { submitFile(it, 0, filePath.text.toString()) } }
-        directory.addView(openPath)
-        files.addView(directory)
-        fileAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
-        fileRows = ListView(this).apply {
-            adapter = fileAdapter
-            setOnItemClickListener { _, _, index, _ -> current?.let { session -> showEntry(session, session.entries[index]) } }
-        }
-        files.addView(fileRows, LinearLayout.LayoutParams(-1, 0, 1f))
-        val fileToolbar = row()
-        val newFolder = button("新建目录") {
-            val session = current ?: return@button
-            val name = edit("目录名称", InputType.TYPE_CLASS_TEXT, 255)
-            AlertDialog.Builder(this).setTitle("新建远端目录").setView(name).setNegativeButton("取消", null)
-                .setPositiveButton("新建") { _, _ -> handle { submitFile(session, 1, child(session, name.text.toString())) } }.show()
-        }
-        val upload = button("上传文件", action = ::pickUpload)
-        fileToolbar.addView(newFolder)
-        fileToolbar.addView(upload)
-        files.addView(fileToolbar)
-        fileControls = listOf(filePath, fileRows, openPath, newFolder, upload)
-        root.addView(files, LinearLayout.LayoutParams(-1, 0, 1f))
-        val actions = row().apply { setPadding(0, dp(8), 0, 0) }
-        input = edit("远端输入", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 16000).apply {
+        panel.addView(terminalScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val composer = row()
+        input = edit("输入命令", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 16000).apply {
+            typeface = Typeface.MONOSPACE
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             isSaveEnabled = false
             imeOptions = EditorInfo.IME_ACTION_SEND
@@ -202,14 +326,83 @@ class MainActivity : Activity() {
                 if (action == EditorInfo.IME_ACTION_SEND) { sendLine(); true } else false
             }
         }
-        actions.addView(input, weight())
         sendAction = button("发送", true, ::sendLine)
-        interruptAction = button("Ctrl+C") { send(byteArrayOf(3)) }
-        stopAction = button("断开", action = ::disconnect)
-        for (button in listOf(sendAction, interruptAction, stopAction)) actions.addView(button)
-        root.addView(actions)
-        setContentView(root)
-        render()
+        composer.addView(input, weight())
+        composer.addView(sendAction, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        addView(composer, below(10))
+    }
+
+    private fun fileView(): LinearLayout = column().apply {
+        val pathRow = row()
+        filePath = edit("远端路径", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 4096).apply {
+            typeface = Typeface.MONOSPACE
+        }
+        pathRow.addView(filePath, weight())
+        val openPath = button("打开路径") { current?.let { submitFile(it, 0, filePath.text.toString()) } }
+        pathRow.addView(openPath, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        addView(pathRow)
+
+        val listFrame = FrameLayout(this@MainActivity).apply {
+            background = shape(R.color.surface_container, 18, R.color.divider)
+            clipToOutline = true
+        }
+        fileAdapter = object : ArrayAdapter<JSONObject>(this@MainActivity, android.R.layout.simple_list_item_1, mutableListOf()) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
+                ((convertView as? FileRow) ?: FileRow()).apply { bind(checkNotNull(getItem(position))) }
+        }
+        val fileRows = ListView(this@MainActivity).apply {
+            adapter = fileAdapter
+            divider = android.graphics.drawable.ColorDrawable(color(R.color.divider))
+            dividerHeight = dp(1)
+            setOnItemClickListener { _, _, index, _ ->
+                current?.let { session -> session.entries.getOrNull(index)?.let { showEntry(session, it) } }
+            }
+        }
+        listFrame.addView(fileRows, FrameLayout.LayoutParams(-1, -1))
+        emptyFiles = label("", 14f, R.color.on_surface_variant).apply {
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            gravity = Gravity.CENTER
+        }
+        listFrame.addView(emptyFiles, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        addView(listFrame, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(10) })
+
+        val toolbar = row()
+        val newFolder = button("新建目录") {
+            val session = current ?: return@button
+            val name = edit("目录名称", InputType.TYPE_CLASS_TEXT, 255)
+            val container = column().apply { setPadding(dp(22), dp(12), dp(22), dp(2)); addView(name) }
+            AlertDialog.Builder(this@MainActivity).setTitle("新建远端目录").setView(container).setNegativeButton("取消", null)
+                .setPositiveButton("新建") { _, _ -> handle { submitFile(session, 1, child(session, name.text.toString())) } }.show()
+        }
+        val upload = button("上传文件", true, ::pickUpload)
+        toolbar.addView(newFolder, weight())
+        toolbar.addView(upload, weight(8))
+        addView(toolbar, below(10))
+        fileControls = listOf(filePath, fileRows, openPath, newFolder, upload)
+    }
+
+    private inner class FileRow : LinearLayout(this@MainActivity) {
+        private val title = label("", 15f, strong = true).apply { singleLine(TextUtils.TruncateAt.MIDDLE) }
+        private val details = label("", 12f, R.color.on_surface_variant)
+
+        init {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            minimumHeight = dp(58)
+            addView(title)
+            addView(details, below(3))
+        }
+
+        fun bind(entry: JSONObject) {
+            title.text = entry.getString("name")
+            val kind = when (entry.getString("kind")) {
+                "directory" -> "目录"
+                "file" -> "文件"
+                "symlink" -> "链接"
+                else -> "未知类型"
+            }
+            details.text = if (entry.isNull("size")) kind else "$kind  ·  ${entry.getLong("size")} B"
+        }
     }
 
     override fun onStart() { super.onStart(); handler.post(poll) }
@@ -231,7 +424,11 @@ class MainActivity : Activity() {
                         val event = Native.poll(session.id)?.let(::JSONObject) ?: break
                         when (event.getString("type")) {
                             "trust" -> { confirmTrust(session, event); break@monitor }
-                            "connected" -> { session.status = "已连接 · ${event.getString("endpoint")}"; session.ready = true }
+                            "connected" -> {
+                                session.status = "已连接"
+                                session.ready = true
+                                if (session === current) resizeCurrent()
+                            }
                             "output" -> changed = true
                             "files_ready" -> { session.ready = true; submitFile(session, 0, ".") }
                             "directory" -> {
@@ -240,7 +437,7 @@ class MainActivity : Activity() {
                                     if (session.entries.size >= 50_000) break
                                     val item = items.getJSONObject(i)
                                     session.entries.add(item)
-                                    if (session === current) fileAdapter.add(displayEntry(item))
+                                    if (session === current) fileAdapter.add(item)
                                 }
                             }
                             "transfer" -> session.status = "已传输 ${event.getLong("bytes")} B"
@@ -283,8 +480,8 @@ class MainActivity : Activity() {
 
     private fun setProtocol(value: Int, defaultPort: Boolean) {
         mode = value
-        protocolAction.text = "${protocols[mode]} ▾"
-        keyAction.isEnabled = value < 2
+        protocolAction.text = "${protocols[mode]}  ▾"
+        keyControls.visibility = if (value < 2) View.VISIBLE else View.GONE
         if (value >= 2) clearKey()
         if (defaultPort && port.text.toString() in listOf("", "21", "22", "990")) {
             port.setText(when (value) { 2, 3 -> "21"; 4 -> "990"; else -> "22" })
@@ -303,13 +500,12 @@ class MainActivity : Activity() {
             Native.open(location, host.text.toString(), port.text.toString(), user.text.toString(), auth, key, terminalSize.first, terminalSize.second, mode, ca)
         } finally { auth.fill(0); key.fill(0) }
         if (replacing != null) sessions.remove(replacing)
-        val session = Session(id, "${protocols[mode]} · ${user.text}@${host.text}:${port.text}", mode)
+        val session = Session(id, "${protocols[mode]} · ${user.text}@${endpoint(host.text.toString(), port.text.toString())}", mode)
         sessions.add(session)
         current = session
         input.text.clear()
         renderFiles(session)
-        setFormVisible(false)
-        render()
+        navigate(Page.SESSIONS)
     }
 
     private fun prepareCa(): String {
@@ -325,34 +521,94 @@ class MainActivity : Activity() {
         return bundle.absolutePath
     }
 
-    private fun saveProfile(remove: Boolean) = handle {
-        Native.saveProfile(location, host.text.toString(), port.text.toString(), user.text.toString(), mode, remove)
-        status.text = if (remove) "已删除连接" else "已保存连接"
+    private fun openEditor(profile: SavedConnection? = null) {
+        editing = profile
+        host.setText(profile?.host.orEmpty())
+        port.setText(profile?.port?.toString() ?: "22")
+        user.setText(profile?.username.orEmpty())
+        secret.text.clear()
+        clearKey()
+        setProtocol(profile?.protocol ?: 0, false)
+        deleteProfileAction.visibility = if (profile == null) View.GONE else View.VISIBLE
+        form.scrollTo(0, 0)
+        navigate(Page.EDITOR)
     }
 
-    private fun showProfiles() = handle {
-        val entries = JSONArray(Native.profiles(location))
-        val names = Array(entries.length()) { index ->
-            val item = entries.getJSONObject(index)
-            val protocol = profileModes.indexOf(item.optString("mode")).coerceAtLeast(0)
-            "${protocols[protocol]} · ${item.getString("user")}@${item.getString("host")}:${item.getInt("port")}"
+    private fun saveProfile() = handle {
+        val address = host.text.toString().trim()
+        val service = port.text.toString().trim()
+        val username = user.text.toString().trim()
+        Native.saveProfile(location, address, service, username, mode, false)
+        editing = SavedConnection(address, service.toInt(), username, mode)
+        deleteProfileAction.visibility = View.VISIBLE
+        refreshProfiles()
+        Toast.makeText(this, "连接配置已保存", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun removeProfile() {
+        val profile = editing ?: return
+        AlertDialog.Builder(this).setTitle("删除已保存的连接？")
+            .setMessage("${profile.username}@${endpoint(profile.host, profile.port.toString())}")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ -> handle {
+                Native.saveProfile(location, profile.host, profile.port.toString(), profile.username, profile.protocol, true)
+                editing = null
+                refreshProfiles()
+                navigate(Page.CONNECTIONS)
+            } }.show()
+    }
+
+    private fun refreshProfiles() {
+        savedRows.removeAllViews()
+        val profiles = try {
+            JSONArray(Native.profiles(location))
+        } catch (_: Exception) {
+            savedMessage("无法读取已保存的连接")
+            return
+        } catch (_: LinkageError) {
+            savedMessage("连接库不可用")
+            return
         }
-        if (names.isEmpty()) {
-            AlertDialog.Builder(this).setMessage("暂无已保存连接").setPositiveButton("关闭", null).show()
-        } else {
-            AlertDialog.Builder(this).setTitle("已保存连接").setItems(names) { _, index ->
-                val entry = entries.getJSONObject(index)
-                host.setText(entry.getString("host"))
-                port.setText(entry.getInt("port").toString())
-                user.setText(entry.getString("user"))
-                setProtocol(profileModes.indexOf(entry.optString("mode")).coerceAtLeast(0), false)
-                secret.text.clear()
-                clearKey()
-                AlertDialog.Builder(this).setTitle(names[index]).setPositiveButton("载入", null)
-                    .setNeutralButton("删除") { _, _ -> saveProfile(true) }.show()
-            }.show()
+        if (profiles.length() == 0) {
+            savedMessage("暂无已保存的连接")
+            return
+        }
+        for (index in 0 until profiles.length()) {
+            val entry = profiles.getJSONObject(index)
+            val profile = SavedConnection(
+                entry.getString("host"), entry.getInt("port"), entry.getString("user"),
+                profileModes.indexOf(entry.optString("mode")).coerceAtLeast(0)
+            )
+            val item = row().apply {
+                minimumHeight = dp(70)
+                background = ripple(shape(R.color.surface_container, 16, R.color.divider))
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                isFocusable = true
+                setOnClickListener { openEditor(profile) }
+            }
+            item.addView(mark(if (profile.protocol == 0) ">_" else "↕").apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            val summary = column()
+            summary.addView(label(profile.host, 16f, strong = true).apply { singleLine(TextUtils.TruncateAt.MIDDLE) })
+            summary.addView(label("${profile.username}  ·  端口 ${profile.port}", 13f, R.color.on_surface_variant).apply {
+                singleLine(TextUtils.TruncateAt.END)
+            }, below(3))
+            item.addView(summary, weight(12))
+            item.addView(pill(protocols[profile.protocol]), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            savedRows.addView(item, below(if (index == 0) 0 else 8))
         }
     }
+
+    private fun savedMessage(message: String) {
+        savedRows.addView(label(message, 14f, R.color.on_surface_variant).apply {
+            background = shape(R.color.surface_container, 16, R.color.divider)
+            setPadding(dp(16), dp(17), dp(16), dp(17))
+        })
+    }
+
+    private fun endpoint(address: String, service: String): String =
+        if (':' in address && !address.startsWith('[')) "[$address]:$service" else "$address:$service"
 
     private fun showSessions() {
         if (sessions.isEmpty()) return
@@ -383,9 +639,28 @@ class MainActivity : Activity() {
             .setOnDismissListener { activeTrust = null }.show()
     }
 
-    private fun setFormVisible(visible: Boolean) {
-        form.visibility = if (visible) View.VISIBLE else View.GONE
-        formAction.text = if (visible) "收起连接" else "快速连接"
+    private fun navigate(destination: Page) {
+        currentFocus?.let { focus ->
+            getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(focus.windowToken, 0)
+        }
+        root.requestFocus()
+        if (page == Page.EDITOR && destination != Page.EDITOR) {
+            secret.text.clear()
+            clearKey()
+        }
+        page = destination
+        navigation.visibility = if (page == Page.EDITOR) View.GONE else View.VISIBLE
+        connectionsTab.isSelected = page == Page.CONNECTIONS
+        sessionsTab.isSelected = page == Page.SESSIONS
+        connectionsPage.visibility = if (page == Page.CONNECTIONS) View.VISIBLE else View.GONE
+        form.visibility = if (page == Page.EDITOR) View.VISIBLE else View.GONE
+        sessionsPage.visibility = if (page == Page.SESSIONS) View.VISIBLE else View.GONE
+        render()
+    }
+
+    @Deprecated("Handles back navigation on supported versions of Android")
+    override fun onBackPressed() {
+        if (page == Page.CONNECTIONS) super.onBackPressed() else navigate(Page.CONNECTIONS)
     }
 
     private fun resizeCurrent() { current?.takeIf { it.ready }?.let { Native.resize(it.id, terminalSize.first, terminalSize.second) } }
@@ -410,14 +685,10 @@ class MainActivity : Activity() {
 
     private fun renderFiles(session: Session) {
         filePath.setText(session.path)
+        fileAdapter.setNotifyOnChange(false)
         fileAdapter.clear()
-        fileAdapter.addAll(session.entries.map(::displayEntry))
-    }
-
-    private fun displayEntry(entry: JSONObject): String {
-        val type = when (entry.getString("kind")) { "directory" -> "目录"; "file" -> "文件"; "symlink" -> "链接"; else -> "未知" }
-        val size = if (entry.isNull("size")) "" else " · ${entry.getLong("size")} B"
-        return "$type    ${entry.getString("name")}$size"
+        fileAdapter.addAll(session.entries)
+        fileAdapter.notifyDataSetChanged()
     }
 
     private fun child(session: Session, name: String): String {
@@ -536,7 +807,7 @@ class MainActivity : Activity() {
     private fun send(bytes: ByteArray): Boolean {
         val session = current?.takeIf { it.ready } ?: return false
         val sent = Native.input(session.id, bytes)
-        if (!sent) status.text = "远端输入队列繁忙，请重试"
+        if (!sent) Toast.makeText(this, "远端输入队列繁忙，请重试", Toast.LENGTH_SHORT).show()
         return sent
     }
 
@@ -555,27 +826,59 @@ class MainActivity : Activity() {
 
     private fun render() {
         val session = current
-        val isFiles = session?.mode?.let { it != 0 } == true
-        files.visibility = if (isFiles) View.VISIBLE else View.GONE
-        forwardAction.isEnabled = !isFiles && session?.ready == true
-        forwardAction.text = if (session?.forwardPort != null) "停止转发" else "转发"
-        terminalScroll.visibility = if (isFiles) View.GONE else View.VISIBLE
-        for (view in listOf(input, sendAction, interruptAction)) view.visibility = if (isFiles) View.GONE else View.VISIBLE
-        fileControls.forEach { it.isEnabled = isFiles && session?.ready == true && !session.busy }
-        if (session != null) {
-            if (status.text.toString() != session.status) status.text = session.status
-            status.setTextColor(color(if (session.error) R.color.error else R.color.on_surface))
-            if (terminal.text.toString() != session.content) {
-                val atEnd = !terminalScroll.canScrollVertically(1)
-                val scroll = terminalScroll.scrollY
-                terminal.text = session.content
-                terminalScroll.post { if (atEnd) terminalScroll.scrollTo(0, terminal.height) else terminalScroll.scrollTo(0, scroll) }
+        val sessionTab = if (sessions.isEmpty()) "会话" else "会话  ${sessions.size}"
+        if (sessionsTab.text != sessionTab) sessionsTab.text = sessionTab
+        if (page != Page.SESSIONS) return
+
+        emptySession.visibility = if (session == null) View.VISIBLE else View.GONE
+        sessionWorkspace.visibility = if (session != null) View.VISIBLE else View.GONE
+        if (session == null) return
+
+        val fileMode = session.mode != 0
+        val protocol = protocols[session.mode]
+        val title = session.label.substringAfter(" · ")
+        if (sessionTitle.text != title) sessionTitle.text = title
+        if (sessionProtocol.text != protocol) sessionProtocol.text = protocol
+        if (status.text != session.status) status.text = session.status
+        status.setTextColor(color(when {
+            session.error -> R.color.error
+            session.ready -> R.color.success
+            else -> R.color.on_surface_variant
+        }))
+
+        sessionPicker.visibility = if (sessions.size > 1) View.VISIBLE else View.GONE
+        forwardAction.visibility = if (!fileMode && session.ready) View.VISIBLE else View.GONE
+        val forwardLabel = if (session.forwardPort != null) "停止转发" else "端口转发"
+        if (forwardAction.text != forwardLabel) forwardAction.text = forwardLabel
+        stopAction.visibility = if (session.live) View.VISIBLE else View.GONE
+        terminalPane.visibility = if (fileMode) View.GONE else View.VISIBLE
+        files.visibility = if (fileMode) View.VISIBLE else View.GONE
+
+        if (fileMode) {
+            val placeholder = when {
+                session.busy -> "正在读取目录…"
+                !session.ready -> session.status
+                else -> "此目录为空"
             }
+            emptyFiles.visibility = if (session.entries.isEmpty()) View.VISIBLE else View.GONE
+            if (emptyFiles.text != placeholder) emptyFiles.text = placeholder
+            fileControls.forEach { it.isEnabled = session.ready && !session.busy }
+        } else {
+            val output = session.content.ifEmpty {
+                if (session.ready) "正在等待远端输出…" else session.status
+            }
+            val changedSession = renderedSession != session.id
+            if (changedSession || terminal.text != output) {
+                val atEnd = changedSession || !terminalScroll.canScrollVertically(1)
+                val offset = terminalScroll.scrollY
+                terminal.text = output
+                terminalScroll.post { terminalScroll.scrollTo(0, if (atEnd) terminal.height else offset) }
+            }
+            input.isEnabled = session.ready
+            sendAction.isEnabled = session.ready
+            interruptAction.isEnabled = session.ready
         }
-        input.isEnabled = session?.ready == true
-        sendAction.isEnabled = input.isEnabled
-        interruptAction.isEnabled = input.isEnabled
-        stopAction.isEnabled = session?.live == true
+        renderedSession = session.id
     }
 
     @Suppress("DEPRECATION")
@@ -589,6 +892,7 @@ class MainActivity : Activity() {
         if (request == 41 && result == RESULT_OK) {
             keyUri = data?.data
             keyAction.text = if (keyUri == null) "选择私钥" else "已选择私钥"
+            clearKeyAction.visibility = if (keyUri == null) View.GONE else View.VISIBLE
         }
         if (request !in 42..43) return
         val session = pickerSession
@@ -607,7 +911,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun clearKey() { keyUri = null; keyAction.text = "选择私钥" }
+    private fun clearKey() {
+        keyUri = null
+        keyAction.text = "选择私钥"
+        clearKeyAction.visibility = View.GONE
+    }
 
     private fun readKey(uri: Uri): ByteArray = contentResolver.openInputStream(uri)?.use { stream ->
         val buffer = java.io.ByteArrayOutputStream()
@@ -633,49 +941,4 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun color(id: Int) = getColor(id)
-    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
-    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-    private fun weight() = LinearLayout.LayoutParams(0, -2, 1f)
-    private fun spaced() = LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) }
-    private fun label(content: String, size: Float) = TextView(this).apply { text = content; textSize = size; setTextColor(color(R.color.on_surface)) }
-
-    private fun shape(fill: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
-        setColor(color(fill)); cornerRadius = dp(radius).toFloat()
-        if (stroke != null) setStroke(dp(1), color(stroke))
-    }
-
-    private fun edit(label: String, type: Int, length: Int) = EditText(this).apply {
-        hint = label
-        contentDescription = label
-        isSingleLine = true
-        inputType = type
-        filters = arrayOf(InputFilter.LengthFilter(length))
-        minimumHeight = dp(48)
-        setPadding(dp(12), 0, dp(12), 0)
-        textSize = 14f
-        setTextColor(color(R.color.on_surface))
-        setHintTextColor(color(R.color.on_surface_variant))
-        background = shape(R.color.surface, 8, R.color.outline)
-        setOnFocusChangeListener { _, focused -> background = shape(R.color.surface, 8, if (focused) R.color.primary else R.color.outline) }
-    }
-
-    private fun button(label: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        minHeight = dp(48)
-        minWidth = dp(48)
-        textSize = 13f
-        setPadding(dp(8), 0, dp(8), 0)
-        val enabledText = color(if (primary) R.color.on_primary else R.color.primary)
-        setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(color(R.color.on_surface_variant), enabledText)))
-        val fill = if (primary) R.color.primary else R.color.surface
-        val states = android.graphics.drawable.StateListDrawable().apply {
-            addState(intArrayOf(-android.R.attr.state_enabled), shape(R.color.surface_container, 24))
-            addState(intArrayOf(), shape(fill, 24, if (primary) null else R.color.outline))
-        }
-        background = RippleDrawable(ColorStateList.valueOf(0x30415f91), states, null)
-        setOnClickListener { action() }
-    }
 }

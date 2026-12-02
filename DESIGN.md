@@ -38,7 +38,7 @@ components:
 
 ## Overview
 
-The desktop workspace puts connection setup next to the session. Android uses the same order in a compact vertical layout. The current connection and its status remain visible during terminal use.
+The desktop workspace puts connection setup next to the session. The current connection and its status remain visible during terminal use. [Android design tokens and layout](android/DESIGN.md) cover the Android client.
 
 ## Colors
 

@@ -31,7 +31,7 @@ abstract class GenerateDesignColors : DefaultTask() {
 }
 
 val generateDesignColors = tasks.register<GenerateDesignColors>("generateDesignColors") {
-    design.set(rootDir.parentFile.resolve("DESIGN.md"))
+    design.set(rootDir.resolve("DESIGN.md"))
 }
 
 android {
