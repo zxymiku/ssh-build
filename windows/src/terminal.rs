@@ -530,7 +530,13 @@ pub(crate) fn key_bytes(key: u16, mods: Modifiers, application_cursor: bool) -> 
         VK_F10 => 21,
         VK_F11 => 23,
         VK_F12 => 24,
-        VK_TAB if mods.shift && !mods.ctrl && !mods.alt => return Some(b"\x1b[Z".to_vec()),
+        VK_TAB if !mods.ctrl && !mods.alt => {
+            return Some(if mods.shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                b"\t".to_vec()
+            });
+        }
         _ => return None,
     };
     Some(if modifier == 1 {
@@ -649,6 +655,7 @@ mod tests {
             key_bytes(VK_UP, plain, terminal.screen().application_cursor()).unwrap(),
             b"\x1bOA"
         );
+        assert_eq!(key_bytes(VK_TAB, plain, false).unwrap(), b"\t");
         plain.ctrl = true;
         assert_eq!(key_bytes(VK_LEFT, plain, true).unwrap(), b"\x1b[1;5D");
     }

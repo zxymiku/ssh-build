@@ -62,4 +62,4 @@ Use softly rounded panels and buttons with clear keyboard focus. Keep native inp
 
 ## Components
 
-The saved-connection list fills the connection form on selection. Show a single active session with a switcher and its status. The unused workspace shows how to start a connection. Display host trust confirmation before authentication.
+The saved-connection list fills the connection form on selection. Show a single active session with a switcher and its status. Keep completion and favorite commands in the session toolbar. The favorites window filters by name and command and inserts the selected command into the active terminal without a Return key. The unused workspace shows how to start a connection. Display host trust confirmation before authentication.

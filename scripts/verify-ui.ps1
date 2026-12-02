@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$RuntimeBin)
+param([Parameter(Mandatory)][string]$RuntimeBin, [switch]$VerifyCommandStorage)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -61,8 +61,8 @@ public static class SshBuildUi {
             throw new InvalidOperationException("Could not send terminal navigation key");
     }
 
-    public static void Command(IntPtr window, int id) {
-        if (!PostMessage(window, 0x111, new IntPtr(id), GetDlgItem(window, id)))
+    public static void Command(IntPtr window, int id, int notification = 0) {
+        if (!PostMessage(window, 0x111, new IntPtr(id | (notification << 16)), GetDlgItem(window, id)))
             throw new InvalidOperationException("Could not submit window command " + id);
     }
 }
@@ -128,6 +128,90 @@ try {
         if ([SshBuildUi]::GetDlgItem($window, 111) -ne [IntPtr]::Zero -or [SshBuildUi]::GetDlgItem($window, 112) -ne [IntPtr]::Zero) {
             throw 'The terminal still has a separate command composer.'
         }
+        [SshBuildUi]::TerminalInput($window, 'pw')
+        [SshBuildUi]::Command($window, 124)
+        $null = Wait-Verify 'The Tab toolbar button did not request completion.' {
+            [SshBuildUi]::Text($window, 110).Contains('completion request reached the shell')
+        }
+        [SshBuildUi]::TerminalInput($window, 'wh')
+        [SshBuildUi]::TerminalKey($window, 0x09)
+        $null = Wait-Verify 'The terminal Tab key did not request completion.' {
+            ([regex]::Matches([SshBuildUi]::Text($window, 110), 'completion request reached the shell')).Count -eq 2
+        }
+
+        function Open-Palette {
+            [SshBuildUi]::Command($window, 125)
+            Wait-Verify 'The favorite command panel did not open.' {
+                $hwnd = [SshBuildUi]::Find($app.Id, '常用命令')
+                if ($hwnd -ne [IntPtr]::Zero -and [SshBuildUi]::GetDlgItem($hwnd, 201) -ne [IntPtr]::Zero) { $hwnd }
+            }
+        }
+
+        function Find-Favorite([IntPtr]$Palette, [string]$Query, [string]$Command) {
+            [SshBuildUi]::Set($Palette, 201, $Query)
+            [SshBuildUi]::Command($Palette, 201, 0x300)
+            $null = Wait-Verify "The favorite search did not show $Query." {
+                [SshBuildUi]::Text($Palette, 204) -eq $Command
+            }
+        }
+
+        $palette = Open-Palette
+        Find-Favorite $palette 'pw' 'pwd'
+        [SshBuildUi]::Command($palette, 208)
+        $null = Wait-Verify 'The saved command was not inserted.' {
+            [SshBuildUi]::Text($window, 110).Contains('favorite staged without Enter')
+        }
+        if ([SshBuildUi]::Text($window, 110).Contains('echo: pwd')) {
+            throw 'The favorite was executed on insertion.'
+        }
+        [SshBuildUi]::TerminalInput($window, [string][char]13)
+        $null = Wait-Verify 'The staged favorite did not reach the shell after Enter.' {
+            [SshBuildUi]::Text($window, 110).Contains('echo: pwd')
+        }
+
+        if ($VerifyCommandStorage) {
+            $palette = Open-Palette
+            [SshBuildUi]::Command($palette, 205)
+            $null = Wait-Verify 'Creating a new favorite did not clear the editor.' {
+                [SshBuildUi]::Text($palette, 203) -eq ''
+            }
+            [SshBuildUi]::Set($palette, 203, 'Persisted favorite')
+            [SshBuildUi]::Set($palette, 204, 'printf favorite-marker-unique')
+            [SshBuildUi]::Command($palette, 206)
+            $first = Wait-Verify 'Saving a favorite did not write encrypted settings.' {
+                $state = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+                if ($state.windows_favorite_commands) { $state.windows_favorite_commands }
+            }
+            $settingsText = [IO.File]::ReadAllText($config)
+            if ($settingsText.Contains('favorite-marker-unique') -or $settingsText.Contains('Persisted favorite')) {
+                throw 'The favorite was saved in plaintext.'
+            }
+            [SshBuildUi]::Command($palette, 209)
+            $null = Wait-Verify 'The command panel did not close.' {
+                [SshBuildUi]::Find($app.Id, '常用命令') -eq [IntPtr]::Zero
+            }
+            $palette = Open-Palette
+            Find-Favorite $palette 'Persisted favorite' 'printf favorite-marker-unique'
+            [SshBuildUi]::Set($palette, 204, 'printf edited-favorite-marker')
+            [SshBuildUi]::Command($palette, 206)
+            $second = Wait-Verify 'The edited favorite did not persist.' {
+                $state = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+                if ($state.windows_favorite_commands -and $state.windows_favorite_commands -ne $first) {
+                    $state.windows_favorite_commands
+                }
+            }
+            Find-Favorite $palette 'Persisted favorite' 'printf edited-favorite-marker'
+            [SshBuildUi]::Command($palette, 207)
+            $null = Wait-Verify 'Deleting the favorite did not persist.' {
+                $state = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+                if ($state.windows_favorite_commands -and $state.windows_favorite_commands -ne $second) {
+                    [SshBuildUi]::Text($palette, 204) -eq ''
+                }
+            }
+            [SshBuildUi]::Command($palette, 209)
+            'Favorite creation, encrypted reload, editing, and removal passed.'
+        }
+        'Tab completion, favorite search, and insertion before Enter passed.'
         [SshBuildUi]::TerminalInput($window, 'z')
         $null = Wait-Verify 'The remote side did not receive typing before Enter.' {
             [SshBuildUi]::Text($window, 110).Contains('key z received before Enter')

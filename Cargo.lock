@@ -208,9 +208,13 @@ dependencies = [
 name = "ssh-build-windows"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
  "ssh-build-core",
  "vt100",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

@@ -4,8 +4,9 @@ fn main() {
     println!("cargo:rerun-if-changed=../DESIGN.md");
     let design = fs::read_to_string("../DESIGN.md").expect("read DESIGN.md");
     let mut source = String::new();
-    let colors = design.split_once("\ncolors:\n").expect("colors section").1;
-    for line in colors.lines().take_while(|line| line.starts_with("  ")) {
+    let mut lines = design.lines();
+    assert!(lines.any(|line| line == "colors:"), "colors section");
+    for line in lines.take_while(|line| line.starts_with("  ")) {
         let (name, value) = line.trim().split_once(": ").expect("color token");
         let rgb = u32::from_str_radix(value.trim_matches('"').trim_start_matches('#'), 16)
             .expect("hex color");

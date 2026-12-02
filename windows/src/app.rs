@@ -53,6 +53,8 @@ const FILE_MKDIR: i32 = 120;
 const FILE_UPLOAD: i32 = 121;
 const FILE_DOWNLOAD: i32 = 122;
 const FORWARD: i32 = 123;
+const TAB_COMPLETE: i32 = 124;
+const FAVORITES: i32 = 125;
 const TIMER: usize = 1;
 const TERMINAL_CLASS: &str = "SshBuildTerminal";
 const MODES: [Mode; 5] = [
@@ -107,6 +109,8 @@ struct App {
     stop: HWND,
     remove: HWND,
     forward: HWND,
+    tab_complete: HWND,
+    favorites: HWND,
     protocol: HWND,
     file_path: HWND,
     file_list: HWND,
@@ -291,6 +295,8 @@ impl App {
             stop: button("断开", STOP),
             remove: button("删除", REMOVE),
             forward: button("端口转发", FORWARD),
+            tab_complete: button("Tab 补全", TAB_COMPLETE),
+            favorites: button("常用命令", FAVORITES),
             fonts: [null_mut(); 4],
             terminal_metrics: Metrics::default(),
             high_surrogate: None,
@@ -383,6 +389,8 @@ impl App {
                 self.stop,
                 self.remove,
                 self.forward,
+                self.tab_complete,
+                self.favorites,
                 self.protocol,
                 self.file_path,
                 self.file_list,
@@ -506,7 +514,17 @@ impl App {
         place(self.forward, work_x + work_w - 184, 89, 106, 37);
         place(self.stop, work_x + work_w - 68, 89, 68, 37);
         place(self.subtitle, work_x, 127, work_w, 22);
-        place(self.sessions_list, work_x, 154, work_w, 215);
+        let reserved = if self
+            .current_session()
+            .is_some_and(|session| !session.files())
+        {
+            208
+        } else {
+            112
+        };
+        place(self.sessions_list, work_x, 154, work_w - reserved, 215);
+        place(self.tab_complete, work_x + work_w - 200, 153, 88, 32);
+        place(self.favorites, work_x + work_w - 104, 153, 104, 32);
 
         place(
             self.empty_title,
@@ -720,6 +738,7 @@ impl App {
             );
         }
         send(self.sessions_list, CB_SETCURSEL, self.current.unwrap(), 0);
+        self.layout();
         self.render_directory();
         self.render(true);
         Ok(())
@@ -778,7 +797,7 @@ impl App {
                 if index < self.sessions.len() {
                     self.current = Some(index);
                     self.high_surrogate = None;
-                    self.resize_terminal();
+                    self.layout();
                     self.render_directory();
                     self.render(true);
                     if self
@@ -803,6 +822,12 @@ impl App {
                 }
                 set_text(self.key, "");
                 self.update_auth_field(mode);
+            }
+            TAB_COMPLETE => {
+                if self.can_insert_command() {
+                    unsafe { SetFocus(self.terminal) };
+                    self.terminal_bytes(b"\t");
+                }
             }
             STOP => {
                 if let Some(index) = self.current {
@@ -1242,6 +1267,10 @@ impl App {
                 self.paste_terminal();
                 return true;
             }
+            if key == b'P' as u16 {
+                unsafe { PostMessageW(self.window, WM_COMMAND, FAVORITES as usize, 0) };
+                return true;
+            }
         }
         if mods.shift && !mods.ctrl && !mods.alt && matches!(key, VK_PRIOR | VK_NEXT) {
             self.change_terminal(|terminal| {
@@ -1260,20 +1289,25 @@ impl App {
         false
     }
 
+    fn can_insert_command(&self) -> bool {
+        self.current_session().is_some_and(|session| {
+            session.ready && session.connection.is_some() && !session.files()
+        })
+    }
+
     fn paste_terminal(&mut self) {
-        if !self
-            .current_session()
-            .is_some_and(|s| s.ready && !s.files())
+        if self.can_insert_command()
+            && let Some(text) = terminal::read_clipboard(self.terminal)
         {
-            return;
+            self.paste_text(&text);
         }
-        let Some(text) = terminal::read_clipboard(self.terminal) else {
-            return;
-        };
+    }
+
+    fn paste_text(&mut self, text: &str) {
         let bracketed = self
             .terminal_view()
             .is_some_and(|terminal| terminal.screen().bracketed_paste());
-        let Some(data) = terminal::paste_bytes(&text, bracketed) else {
+        let Some(data) = terminal::paste_bytes(text, bracketed) else {
             if let Some(index) = self.current {
                 self.sessions[index].status = "粘贴文本超过终端缓冲区限制".into();
                 self.render(false);
@@ -1410,6 +1444,9 @@ impl App {
                     SW_HIDE
                 },
             );
+            let ssh = session.is_some() && !files;
+            ShowWindow(self.tab_complete, if ssh { SW_SHOW } else { SW_HIDE });
+            EnableWindow(self.tab_complete, (ssh && enabled).into());
             EnableWindow(self.stop, active.into());
             windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
                 self.forward,
@@ -1584,6 +1621,7 @@ impl Drop for App {
 struct WindowState {
     app: RefCell<App>,
     palette: ControlPalette,
+    commands_open: Cell<bool>,
 }
 
 struct ControlPalette {
@@ -1666,7 +1704,7 @@ impl ControlPalette {
 }
 
 fn handles_raw_key(key: u16, mods: Modifiers) -> bool {
-    (mods.ctrl && !mods.alt && (key == VK_TAB || (mods.shift && matches!(key, 0x43 | 0x56))))
+    (mods.ctrl && !mods.alt && (key == VK_TAB || (mods.shift && matches!(key, 0x43 | 0x50 | 0x56))))
         || terminal::key_bytes(key, mods, false).is_some()
 }
 
@@ -1823,6 +1861,32 @@ unsafe extern "system" fn terminal_procedure(
     }
 }
 
+fn show_favorites(state: &WindowState) -> Result<(), String> {
+    let (window, path, session) = {
+        let Ok(app) = state.app.try_borrow() else {
+            return Ok(());
+        };
+        let path = app.settings_path.as_ref().map_err(Clone::clone)?.clone();
+        (
+            app.window,
+            path,
+            app.current.filter(|_| app.can_insert_command()),
+        )
+    };
+    let Some(command) = crate::commands::show(window, &path, session.is_some())? else {
+        return Ok(());
+    };
+    let Ok(mut app) = state.app.try_borrow_mut() else {
+        return Ok(());
+    };
+    if session != app.current || !app.can_insert_command() {
+        return Err("SSH 会话已结束。".into());
+    }
+    unsafe { SetFocus(app.terminal) };
+    app.paste_text(&command);
+    Ok(())
+}
+
 unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
@@ -1830,6 +1894,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM
             // Native controls may request their colors while a command is updating their text.
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if !pointer.is_null() => {
                 return (*pointer).palette.brush(l as HWND, w as HDC) as isize;
+            }
+            WM_COMMAND if !pointer.is_null() && (w & 0xffff) as i32 == FAVORITES => {
+                let state = &*pointer;
+                if !state.commands_open.replace(true) {
+                    if let Err(error) = show_favorites(state) {
+                        message(hwnd, "常用命令", &error, MB_ICONERROR);
+                    }
+                    state.commands_open.set(false);
+                }
+                return 0;
             }
             WM_SIZE | WM_DPICHANGED | WM_COMMAND | WM_TIMER | WM_DRAWITEM | WM_PAINT
             | WM_PRINTCLIENT
@@ -1971,6 +2045,7 @@ pub fn run() {
         let state = Box::new(WindowState {
             palette: ControlPalette::new(&app),
             app: RefCell::new(app),
+            commands_open: Cell::new(false),
         });
         SetWindowLongPtrW(
             hwnd,
