@@ -1,0 +1,37 @@
+name: Prepare terminal dependencies
+on:
+  push:
+    branches: [windows-terminal-dependencies]
+permissions:
+  contents: read
+jobs:
+  vendor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Resolve and verify terminal crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp Cargo.lock /tmp/terminal-before.lock
+          cargo fetch --target x86_64-pc-windows-msvc
+          cargo vendor --locked --versioned-dirs /tmp/terminal-vendor > /dev/null
+          python3 - <<'PY'
+          import pathlib, shutil, tarfile, tomllib
+          def packages(path):
+              return {f"{p['name']}-{p['version']}" for p in tomllib.loads(path.read_text())['package'] if 'source' in p}
+          previous = packages(pathlib.Path('/tmp/terminal-before.lock'))
+          lock = pathlib.Path('Cargo.lock')
+          with tarfile.open('/tmp/terminal-deps.tar.gz', 'w:gz') as archive:
+              archive.add(lock, arcname='Cargo.lock')
+              for name in sorted(packages(lock) - previous):
+                  print('Terminal crate:', name)
+                  archive.add(pathlib.Path('/tmp/terminal-vendor') / name, arcname='vendor/' + name)
+          PY
+          sha256sum /tmp/terminal-deps.tar.gz
+          echo 'TERMINAL_DEPS_BEGIN'
+          base64 -w 6000 /tmp/terminal-deps.tar.gz
+          echo 'TERMINAL_DEPS_END'
