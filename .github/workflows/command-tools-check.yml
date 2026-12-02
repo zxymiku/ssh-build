@@ -45,10 +45,11 @@ jobs:
         run: |
           $git = (Get-Command git.exe).Source
           $root = Split-Path (Split-Path $git -Parent) -Parent
-          $runtime = Join-Path $root 'mingw64/bin'
-          if (!(Test-Path -LiteralPath (Join-Path $runtime 'libssh2-1.dll'))) {
-            $runtime = Join-Path $env:ProgramFiles 'Git/mingw64/bin'
-          }
+          $runtime = @('ucrt64/bin', 'mingw64/bin') | ForEach-Object { Join-Path $root $_ } |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'libssh2-1.dll') } | Select-Object -First 1
+          if (!$runtime) { throw 'Git for Windows native DLL directory was not found.' }
+          Write-Output "Windows runtime: $runtime"
+          Get-ChildItem -LiteralPath $runtime -Filter 'lib*.dll' | Select-Object -ExpandProperty Name
           ./scripts/build-windows.ps1 -RuntimeBin $runtime
           ./scripts/verify-ui.ps1 -RuntimeBin $runtime -VerifyCommandStorage
 

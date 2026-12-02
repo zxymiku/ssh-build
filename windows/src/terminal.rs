@@ -531,7 +531,11 @@ pub(crate) fn key_bytes(key: u16, mods: Modifiers, application_cursor: bool) -> 
         VK_F11 => 23,
         VK_F12 => 24,
         VK_TAB if !mods.ctrl && !mods.alt => {
-            return Some(if mods.shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() });
+            return Some(if mods.shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                b"\t".to_vec()
+            });
         }
         _ => return None,
     };

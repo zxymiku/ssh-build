@@ -514,7 +514,14 @@ impl App {
         place(self.forward, work_x + work_w - 184, 89, 106, 37);
         place(self.stop, work_x + work_w - 68, 89, 68, 37);
         place(self.subtitle, work_x, 127, work_w, 22);
-        let reserved = if self.current_session().is_some_and(|session| !session.files()) { 208 } else { 112 };
+        let reserved = if self
+            .current_session()
+            .is_some_and(|session| !session.files())
+        {
+            208
+        } else {
+            112
+        };
         place(self.sessions_list, work_x, 154, work_w - reserved, 215);
         place(self.tab_complete, work_x + work_w - 200, 153, 88, 32);
         place(self.favorites, work_x + work_w - 104, 153, 104, 32);
@@ -1283,12 +1290,15 @@ impl App {
     }
 
     fn can_insert_command(&self) -> bool {
-        self.current_session().is_some_and(|session|
-            session.ready && session.connection.is_some() && !session.files())
+        self.current_session().is_some_and(|session| {
+            session.ready && session.connection.is_some() && !session.files()
+        })
     }
 
     fn paste_terminal(&mut self) {
-        if self.can_insert_command() && let Some(text) = terminal::read_clipboard(self.terminal) {
+        if self.can_insert_command()
+            && let Some(text) = terminal::read_clipboard(self.terminal)
+        {
             self.paste_text(&text);
         }
     }
@@ -1853,14 +1863,22 @@ unsafe extern "system" fn terminal_procedure(
 
 fn show_favorites(state: &WindowState) -> Result<(), String> {
     let (window, path, session) = {
-        let Ok(app) = state.app.try_borrow() else { return Ok(()) };
+        let Ok(app) = state.app.try_borrow() else {
+            return Ok(());
+        };
         let path = app.settings_path.as_ref().map_err(Clone::clone)?.clone();
-        (app.window, path, app.current.filter(|_| app.can_insert_command()))
+        (
+            app.window,
+            path,
+            app.current.filter(|_| app.can_insert_command()),
+        )
     };
     let Some(command) = crate::commands::show(window, &path, session.is_some())? else {
         return Ok(());
     };
-    let Ok(mut app) = state.app.try_borrow_mut() else { return Ok(()) };
+    let Ok(mut app) = state.app.try_borrow_mut() else {
+        return Ok(());
+    };
     if session != app.current || !app.can_insert_command() {
         return Err("SSH 会话已结束。".into());
     }

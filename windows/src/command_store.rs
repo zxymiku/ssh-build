@@ -24,7 +24,10 @@ pub(crate) struct Favorite {
 impl Favorite {
     fn new(label: &str, command: &str) -> Result<Self, String> {
         let label = label.trim();
-        if label.is_empty() || label.chars().count() > MAX_LABEL || label.chars().any(char::is_control) {
+        if label.is_empty()
+            || label.chars().count() > MAX_LABEL
+            || label.chars().any(char::is_control)
+        {
             return Err(format!("名称须为 1 到 {MAX_LABEL} 个可显示字符。"));
         }
         if command.trim().is_empty()
@@ -33,7 +36,10 @@ impl Favorite {
         {
             return Err(format!("命令须是非空单行文本，最多 {MAX_COMMAND} 字节。"));
         }
-        Ok(Self { label: label.into(), command: command.into() })
+        Ok(Self {
+            label: label.into(),
+            command: command.into(),
+        })
     }
 }
 
@@ -52,10 +58,19 @@ impl Store {
             Some(sealed) => unseal(sealed)?,
             None => presets(),
         };
-        Ok(Self { path: path.into(), sealed, entries })
+        Ok(Self {
+            path: path.into(),
+            sealed,
+            entries,
+        })
     }
 
-    pub(crate) fn save(&mut self, index: Option<usize>, label: &str, command: &str) -> Result<usize, String> {
+    pub(crate) fn save(
+        &mut self,
+        index: Option<usize>,
+        label: &str,
+        command: &str,
+    ) -> Result<usize, String> {
         let item = Favorite::new(label, command)?;
         let mut entries = self.entries.clone();
         let index = if let Some(index) = index {
@@ -86,7 +101,9 @@ impl Store {
         let next = seal(&entries)?;
         Settings::update(&self.path, |settings| {
             if settings.windows_favorite_commands != self.sealed {
-                return Err(io::Error::other("收藏已在另一个窗口修改，请重新打开常用命令。"));
+                return Err(io::Error::other(
+                    "收藏已在另一个窗口修改，请重新打开常用命令。",
+                ));
             }
             settings.windows_favorite_commands = Some(next.clone());
             Ok(())
@@ -108,19 +125,33 @@ fn presets() -> Vec<Favorite> {
         ("Git 工作区状态", "git status"),
     ]
     .into_iter()
-    .map(|(label, command)| Favorite { label: label.into(), command: command.into() })
+    .map(|(label, command)| Favorite {
+        label: label.into(),
+        command: command.into(),
+    })
     .collect()
 }
 
 pub(crate) fn matches(entries: &[Favorite], query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     let tokens: Vec<&str> = query.split_whitespace().collect();
-    let mut matches: Vec<(bool, usize)> = entries.iter().enumerate().filter_map(|(index, entry)| {
-        let label = entry.label.to_lowercase();
-        let command = entry.command.to_lowercase();
-        tokens.iter().all(|token| label.contains(token) || command.contains(token))
-            .then(|| (!(label.starts_with(&query) || command.starts_with(&query)), index))
-    }).collect();
+    let mut matches: Vec<(bool, usize)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let label = entry.label.to_lowercase();
+            let command = entry.command.to_lowercase();
+            tokens
+                .iter()
+                .all(|token| label.contains(token) || command.contains(token))
+                .then(|| {
+                    (
+                        !(label.starts_with(&query) || command.starts_with(&query)),
+                        index,
+                    )
+                })
+        })
+        .collect();
     matches.sort_unstable();
     matches.into_iter().map(|(_, index)| index).collect()
 }
@@ -140,7 +171,10 @@ fn unseal(sealed: &str) -> Result<Vec<Favorite>, String> {
     if entries.len() > MAX_ITEMS {
         return Err("命令收藏数量超出限制。".into());
     }
-    entries.into_iter().map(|item| Favorite::new(&item.label, &item.command)).collect()
+    entries
+        .into_iter()
+        .map(|item| Favorite::new(&item.label, &item.command))
+        .collect()
 }
 
 fn protect(input: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>, String> {
@@ -148,20 +182,39 @@ fn protect(input: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>, String> {
         cbData: input.len().try_into().map_err(|_| "命令数据过大。")?,
         pbData: input.as_ptr().cast_mut(),
     };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
     let ok = unsafe {
         if encrypt {
             CryptProtectData(
-                &input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output,
+                &input,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
             )
         } else {
             CryptUnprotectData(
-                &input, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output,
+                &input,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
             )
         }
     };
     if ok == 0 || output.pbData.is_null() {
-        return Err(format!("Windows 无法{}命令收藏：{}", if encrypt { "加密" } else { "解密" }, io::Error::last_os_error()));
+        return Err(format!(
+            "Windows 无法{}命令收藏：{}",
+            if encrypt { "加密" } else { "解密" },
+            io::Error::last_os_error()
+        ));
     }
     // DPAPI owns this allocation until LocalFree. Copy the data before releasing it.
     let bytes = unsafe {
@@ -199,7 +252,11 @@ mod tests {
         let expected = vec![Favorite::new("收藏测试", "printf test-favorite-marker").unwrap()];
         let sealed = seal(&expected).unwrap();
         let ciphertext = STANDARD.decode(&sealed).unwrap();
-        assert!(!ciphertext.windows(b"test-favorite-marker".len()).any(|word| word == b"test-favorite-marker"));
+        assert!(
+            !ciphertext
+                .windows(b"test-favorite-marker".len())
+                .any(|word| word == b"test-favorite-marker")
+        );
         assert_eq!(unseal(&sealed).unwrap(), expected);
         assert!(unseal("malformed").is_err());
         assert!(unseal(&seal(&[]).unwrap()).unwrap().is_empty());

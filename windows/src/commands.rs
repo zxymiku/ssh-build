@@ -73,7 +73,8 @@ impl Palette {
             let row = format!("{}    ·    {}", favorite.label, favorite.command);
             message(self.list, LB_ADDSTRING, 0, wide(&row).as_ptr() as isize);
         }
-        let row = prefer.and_then(|index| self.display.iter().position(|visible| *visible == index));
+        let row =
+            prefer.and_then(|index| self.display.iter().position(|visible| *visible == index));
         message(self.list, LB_SETCURSEL, row.unwrap_or(0), 0);
         self.select();
     }
@@ -91,7 +92,10 @@ impl Palette {
         }
         unsafe {
             EnableWindow(self.delete, self.editing.is_some().into());
-            EnableWindow(self.insert, (self.can_insert && self.editing.is_some()).into());
+            EnableWindow(
+                self.insert,
+                (self.can_insert && self.editing.is_some()).into(),
+            );
         }
     }
 
@@ -119,7 +123,9 @@ impl Palette {
                 unsafe { SetFocus(self.label) };
             }
             SAVE => {
-                let index = self.store.save(self.editing, &text(self.label), &text(self.command))?;
+                let index =
+                    self.store
+                        .save(self.editing, &text(self.label), &text(self.command))?;
                 set_text(self.query, "");
                 self.refresh(Some(index));
             }
@@ -153,7 +159,13 @@ struct Theme {
 
 impl Drop for Theme {
     fn drop(&mut self) {
-        for handle in [self.background, self.field, self.primary, self.selected, self.font] {
+        for handle in [
+            self.background,
+            self.field,
+            self.primary,
+            self.selected,
+            self.font,
+        ] {
             unsafe { DeleteObject(handle) };
         }
     }
@@ -178,8 +190,13 @@ impl Theme {
             SetBkMode(button.hDC, TRANSPARENT as i32);
             SetTextColor(button.hDC, ink);
             let previous = SelectObject(button.hDC, self.font);
-            DrawTextW(button.hDC, wide(&text(button.hwndItem)).as_mut_ptr(), -1, &mut rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(
+                button.hDC,
+                wide(&text(button.hwndItem)).as_mut_ptr(),
+                -1,
+                &mut rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
             SelectObject(button.hDC, previous);
             if focused {
                 InflateRect(&mut rect, -3, -3);
@@ -207,8 +224,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM
                         let result = palette.action(id, (w >> 16) as u32);
                         drop(palette);
                         if let Err(error) = result {
-                            MessageBoxW(hwnd, wide(&error).as_ptr(), wide("常用命令").as_ptr(),
-                                MB_OK | MB_ICONERROR);
+                            MessageBoxW(
+                                hwnd,
+                                wide(&error).as_ptr(),
+                                wide("常用命令").as_ptr(),
+                                MB_OK | MB_ICONERROR,
+                            );
                         }
                     }
                     return 0;
@@ -233,7 +254,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM
                     state.theme.button(&*(l as *const DRAWITEMSTRUCT));
                     return 1;
                 }
-                WM_NCDESTROY => { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); }
+                WM_NCDESTROY => {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                }
                 _ => {}
             }
         }
@@ -277,11 +300,33 @@ pub(crate) fn show(owner: HWND, path: &Path, can_insert: bool) -> Result<Option<
         if window.is_null() {
             return Err("无法打开常用命令窗口。".into());
         }
-        for (attribute, ink) in [(DWMWA_CAPTION_COLOR, color::SURFACE), (DWMWA_TEXT_COLOR, color::ON_SURFACE)] {
-            DwmSetWindowAttribute(window, attribute as u32, (&ink as *const COLORREF).cast(), 4);
+        for (attribute, ink) in [
+            (DWMWA_CAPTION_COLOR, color::SURFACE),
+            (DWMWA_TEXT_COLOR, color::ON_SURFACE),
+        ] {
+            DwmSetWindowAttribute(
+                window,
+                attribute as u32,
+                (&ink as *const COLORREF).cast(),
+                4,
+            );
         }
-        let font = CreateFontW(-dp(15), 0, 0, 0, 400, 0, 0, 0, u32::from(DEFAULT_CHARSET),
-            0, 0, 5, 0, wide("Segoe UI").as_ptr());
+        let font = CreateFontW(
+            -dp(15),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            u32::from(DEFAULT_CHARSET),
+            0,
+            0,
+            5,
+            0,
+            wide("Segoe UI").as_ptr(),
+        );
         let theme = Theme {
             background: CreateSolidBrush(color::SURFACE),
             field: CreateSolidBrush(color::SURFACE_HIGH),
@@ -289,33 +334,61 @@ pub(crate) fn show(owner: HWND, path: &Path, can_insert: bool) -> Result<Option<
             selected: CreateSolidBrush(color::PRIMARY_CONTAINER),
             font,
         };
-        let control = |kind: &str, value: &str, id: i32, style: u32, bounds: (i32, i32, i32, i32)| {
-            let (x, y, width, height) = bounds;
-            let child = CreateWindowExW(
-                0, wide(kind).as_ptr(), wide(value).as_ptr(), WS_VISIBLE | WS_CHILD | style,
-                dp(x), dp(y), dp(width), dp(height), window, id as usize as HMENU, instance, null(),
-            );
-            message(child, WM_SETFONT, font as usize, 0);
-            child
-        };
+        let control =
+            |kind: &str, value: &str, id: i32, style: u32, bounds: (i32, i32, i32, i32)| {
+                let (x, y, width, height) = bounds;
+                let child = CreateWindowExW(
+                    0,
+                    wide(kind).as_ptr(),
+                    wide(value).as_ptr(),
+                    WS_VISIBLE | WS_CHILD | style,
+                    dp(x),
+                    dp(y),
+                    dp(width),
+                    dp(height),
+                    window,
+                    id as usize as HMENU,
+                    instance,
+                    null(),
+                );
+                message(child, WM_SETFONT, font as usize, 0);
+                child
+            };
         let edit = |id, y, limit| {
-            let child = control("EDIT", "", id, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32, (72, y, 522, 34));
+            let child = control(
+                "EDIT",
+                "",
+                id,
+                WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                (72, y, 522, 34),
+            );
             message(child, EM_SETLIMITTEXT, limit, 0);
             child
         };
         let label = |value, y| control("STATIC", value, 0, 0, (18, y, 50, 24));
         label("搜索", 20);
         let query = edit(FILTER, 12, 256);
-        let list = control("LISTBOX", "", LIST,
+        let list = control(
+            "LISTBOX",
+            "",
+            LIST,
             WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32,
-            (18, 58, 576, 202));
+            (18, 58, 576, 202),
+        );
         label("名称", 284);
         let name = edit(LABEL, 275, command_store::MAX_LABEL * 2);
         label("命令", 328);
         let command = edit(COMMAND, 319, command_store::MAX_COMMAND);
 
-        let button = |value, id, x, w| control("BUTTON", value, id, WS_TABSTOP | BS_OWNERDRAW as u32,
-            (x, 367, w, 34));
+        let button = |value, id, x, w| {
+            control(
+                "BUTTON",
+                value,
+                id,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                (x, 367, w, 34),
+            )
+        };
         button("新增", NEW, 18, 64);
         button("保存", SAVE, 90, 64);
         let delete = button("删除", DELETE, 162, 64);
@@ -323,8 +396,18 @@ pub(crate) fn show(owner: HWND, path: &Path, can_insert: bool) -> Result<Option<
         button("关闭", CLOSE, 522, 72);
         let state = Box::new(State {
             palette: RefCell::new(Palette {
-                store, display: Vec::new(), editing: None, result: None, can_insert,
-                window, query, list, label: name, command, delete, insert,
+                store,
+                display: Vec::new(),
+                editing: None,
+                result: None,
+                can_insert,
+                window,
+                query,
+                list,
+                label: name,
+                command,
+                delete,
+                insert,
             }),
             theme,
         });
@@ -351,7 +434,10 @@ pub(crate) fn show(owner: HWND, path: &Path, can_insert: bool) -> Result<Option<
                     continue;
                 }
                 if msg.hwnd == query && matches!(key, VK_UP | VK_DOWN) {
-                    state.palette.borrow_mut().move_selection(if key == VK_UP { -1 } else { 1 });
+                    state
+                        .palette
+                        .borrow_mut()
+                        .move_selection(if key == VK_UP { -1 } else { 1 });
                     continue;
                 }
                 if key == VK_RETURN {
