@@ -19,7 +19,9 @@ def adb(*command, input_data=None):
 
 
 def nodes():
-    adb("shell", "uiautomator", "dump", UI_PATH)
+    report = adb("shell", "uiautomator", "dump", UI_PATH)
+    if UI_PATH.encode() not in report:
+        raise ET.ParseError("The Android accessibility snapshot was not refreshed")
     return list(ET.fromstring(adb("exec-out", "cat", UI_PATH)).iter("node"))
 
 
@@ -43,6 +45,8 @@ def find(expected, *, contains=False, timeout=18):
 def tap(expected, *, contains=False):
     node = find(expected, contains=contains)
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+    if expected in ("信任并继续", "发送", "断开"):
+        print(f"Tap {expected}: {node.attrib['bounds']}", flush=True)
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 
@@ -51,6 +55,34 @@ def shot(name):
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
     (OUT / f"{name}.png").write_bytes(png)
     print(f"UI verified: {name}", flush=True)
+
+
+def keep_failure(error_type, value, trace):
+    try:
+        shot("failure")
+    except Exception:
+        pass
+    sys.__excepthook__(error_type, value, trace)
+
+
+sys.excepthook = keep_failure
+
+
+def read_settings():
+    return json.loads(adb("shell", "run-as", APP, "cat", "no_backup/settings.json"))
+
+
+def confirm_fingerprint():
+    find("核对 SSH 主机指纹")
+    shot("trust")
+    expiry = time.monotonic() + 25
+    while time.monotonic() < expiry:
+        if read_settings()["trusted_hosts"]:
+            print("The approved SSH fingerprint persists.", flush=True)
+            return
+        tap("信任并继续")
+        time.sleep(1.0)
+    raise AssertionError("The approved SSH fingerprint was not persisted")
 
 
 def start():
@@ -114,12 +146,8 @@ tap("当前连接的密码")
 adb("shell", "input", "text", "local-fixture-only")
 close_keyboard()
 tap("连接")
-find("核对 SSH 主机指纹")
-tap("信任并继续")
+confirm_fingerprint()
 find("fixture shell", contains=True, timeout=35)
-saved = json.loads(adb("shell", "run-as", APP, "cat", "no_backup/settings.json"))
-assert saved["trusted_hosts"], "The approved SSH fingerprint was not persisted"
-print("The approved SSH fingerprint persists.", flush=True)
 tap("输入命令")
 adb("shell", "input", "text", "pwd")
 close_keyboard()

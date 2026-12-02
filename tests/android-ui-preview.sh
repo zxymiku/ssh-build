@@ -37,7 +37,7 @@ emulator_pid=$!
 fixture_pid=
 cleanup() {
   local result=$?
-  for screen in home editor terminal files compact; do
+  for screen in home editor trust terminal files compact failure; do
     local screenshot="build/ui-preview/$screen.png"
     if [[ -s "$screenshot" ]]; then
       echo "UI_SCREEN $screen BEGIN"
