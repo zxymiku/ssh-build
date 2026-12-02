@@ -87,6 +87,29 @@ impl Profile {
     }
 }
 
+// Android's Rust standard library does not implement File::lock.
+#[cfg(target_os = "android")]
+fn lock_settings(file: &std::fs::File) -> io::Result<()> {
+    use std::ffi::c_int;
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn flock(fd: c_int, operation: c_int) -> c_int;
+    }
+
+    const LOCK_EX: c_int = 2;
+    loop {
+        // The open File owns the descriptor until the settings transaction returns.
+        if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -143,7 +166,10 @@ impl Settings {
             .create(true)
             .truncate(false)
             .open(path.with_extension("lock"))?;
+        #[cfg(not(target_os = "android"))]
         lock.lock()?;
+        #[cfg(target_os = "android")]
+        lock_settings(&lock)?;
         let mut settings = Self::open(path)?;
         change(&mut settings)?;
         settings.save(path)?;
