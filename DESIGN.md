@@ -54,7 +54,7 @@ Use Segoe UI for the desktop controls and Consolas for commands and output. Pres
 
 ## Layout
 
-Use 20 logical pixels around the workspace and 16 between panels. Keep SSH commands under the transcript. File sessions use the same workspace for the current path, file list and transfer controls. Size the two columns with the window and scale metrics with the current monitor DPI.
+Use 20 logical pixels around the workspace and 16 between panels. Give the SSH session a keyboard-focused terminal viewport with a visible remote cursor. File sessions use the same workspace for the current path, file list and transfer controls. Size the two columns with the window and scale metrics with the current monitor DPI.
 
 ## Shapes
 

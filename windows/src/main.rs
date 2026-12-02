@@ -4,6 +4,8 @@
 mod app;
 #[cfg(windows)]
 mod dialog;
+#[cfg(windows)]
+mod terminal;
 
 #[cfg(windows)]
 fn main() {

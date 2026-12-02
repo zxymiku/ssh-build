@@ -272,12 +272,16 @@ pub(crate) fn run(
     if channel.is_null() {
         return Err("服务器未能打开 SSH 通道。".into());
     }
+    #[cfg(windows)]
+    let term = c"xterm-256color";
+    #[cfg(not(windows))]
+    let term = c"dumb";
     check(
         unsafe {
             (api.pty)(
                 channel,
-                c"dumb".as_ptr(),
-                4,
+                term.as_ptr(),
+                term.to_bytes().len() as c_uint,
                 ptr::null(),
                 0,
                 size.0.max(1).into(),

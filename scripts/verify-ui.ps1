@@ -14,7 +14,7 @@ public static class SshBuildUi {
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int max);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, string text);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, StringBuilder text);
 
@@ -46,6 +46,21 @@ public static class SshBuildUi {
         return text.ToString();
     }
 
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    public static void TerminalInput(IntPtr window, string text) {
+        IntPtr terminal = GetDlgItem(window, 110);
+        if (terminal == IntPtr.Zero) throw new InvalidOperationException("Missing native terminal");
+        foreach (char unit in text)
+            if (!PostMessage(terminal, 0x102, new IntPtr(unit), IntPtr.Zero))
+                throw new InvalidOperationException("Could not type into terminal");
+    }
+
+    public static void TerminalKey(IntPtr window, int key) {
+        if (!PostMessage(GetDlgItem(window, 110), 0x100, new IntPtr(key), IntPtr.Zero))
+            throw new InvalidOperationException("Could not send terminal navigation key");
+    }
+
     public static void Command(IntPtr window, int id) {
         if (!PostMessage(window, 0x111, new IntPtr(id), GetDlgItem(window, id)))
             throw new InvalidOperationException("Could not submit window command " + id);
@@ -75,6 +90,7 @@ try {
     $env:SSH_BUILD_FIXTURE_COUNT = Join-Path $testPath 'auth-count.txt'
     $env:SSH_BUILD_FIXTURE_PORT = Join-Path $testPath 'ssh-port.txt'
     $env:SSH_BUILD_DATA_DIR = $testPath
+    $env:SSH_BUILD_GUI_TERMINAL = '1'
     $fixture = Start-Process -FilePath (Get-Command python.exe).Source -ArgumentList 'tests/ssh_fixture.py' -WorkingDirectory $root `
         -WindowStyle Hidden -RedirectStandardOutput (Join-Path $testPath 'stdout.txt') -RedirectStandardError (Join-Path $testPath 'stderr.txt') -PassThru
     $app = $null
@@ -109,20 +125,46 @@ try {
         $null = Wait-Verify 'SSH output did not reach the Win32 terminal.' {
             [SshBuildUi]::Text($window, 110).Contains('fixture shell')
         }
-        [SshBuildUi]::Set($window, 111, '中文终端验证')
-        [SshBuildUi]::Command($window, 112)
-        $null = Wait-Verify 'Remote echo did not reach the Win32 terminal.' {
+        if ([SshBuildUi]::GetDlgItem($window, 111) -ne [IntPtr]::Zero -or [SshBuildUi]::GetDlgItem($window, 112) -ne [IntPtr]::Zero) {
+            throw 'The terminal still has a separate command composer.'
+        }
+        [SshBuildUi]::TerminalInput($window, 'z')
+        $null = Wait-Verify 'The remote side did not receive typing before Enter.' {
+            [SshBuildUi]::Text($window, 110).Contains('key z received before Enter')
+        }
+        [SshBuildUi]::TerminalInput($window, "中文终端验证`r")
+        $null = Wait-Verify 'UTF-8 input or Enter did not reach the remote terminal.' {
             [SshBuildUi]::Text($window, 110).Contains('echo: 中文终端验证')
+        }
+        [SshBuildUi]::TerminalInput($window, "fullscreen`r")
+        $null = Wait-Verify 'The alternate screen did not replace the active view.' {
+            $screen = [SshBuildUi]::Text($window, 110)
+            $screen.Contains('fullscreen fixture') -and !$screen.Contains('fixture shell')
+        }
+        [SshBuildUi]::TerminalKey($window, 0x26)
+        $null = Wait-Verify 'The arrow key did not reach the remote application.' {
+            [SshBuildUi]::Text($window, 110).Contains('arrow-up received')
+        }
+        [SshBuildUi]::TerminalInput($window, [string][char]3)
+        $null = Wait-Verify 'Ctrl+C or alternate-screen restore failed.' {
+            $screen = [SshBuildUi]::Text($window, 110)
+            $screen.Contains('interrupt received') -and $screen.Contains('fixture shell') -and !$screen.Contains('fullscreen fixture')
+        }
+        if (![SshBuildUi]::SetWindowPos($window, [IntPtr]::Zero, 0, 0, 800, 650, 0x16)) {
+            throw 'Could not resize the window.'
+        }
+        $null = Wait-Verify 'The remote PTY did not receive the updated size.' {
+            [SshBuildUi]::Text($window, 110) -match 'viewport \d+x\d+'
         }
         [SshBuildUi]::Command($window, 113)
         $saved = [IO.File]::ReadAllText($config)
         if (!$saved.Contains('SHA256:') -or $saved.Contains('local-fixture-only')) { throw 'Unexpected credential or trust record in saved configuration.' }
         $null = [SshBuildUi]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
         if (!$app.WaitForExit(3000)) { throw 'Win32 application did not exit.' }
-        "Win32 profile save, trust dialog, SSH output and UTF-8 input passed. Window/control detection: $elapsed ms."
+        "Win32 direct typing, UTF-8, application cursor keys, alternate screen, Ctrl+C, and PTY resizing passed. Window/control detection: $elapsed ms."
     } finally {
         if ($app -and !$app.HasExited) { Stop-Process -Id $app.Id }
         if (!$fixture.HasExited) { Stop-Process -Id $fixture.Id }
-        Remove-Item Env:SSH_BUILD_FIXTURE_COUNT,Env:SSH_BUILD_FIXTURE_PORT,Env:SSH_BUILD_DATA_DIR
+        Remove-Item Env:SSH_BUILD_FIXTURE_COUNT,Env:SSH_BUILD_FIXTURE_PORT,Env:SSH_BUILD_DATA_DIR,Env:SSH_BUILD_GUI_TERMINAL
     }
 } finally { Pop-Location }

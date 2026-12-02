@@ -235,6 +235,40 @@ class Peer:
         self.mac_send = key(b"F", 32)
 
 
+class GuiTerminal:
+    """Script the ANSI application used by the Windows interactive UI check."""
+
+    def __init__(self):
+        self.input = bytearray()
+        self.fullscreen = False
+
+    def receive(self, data):
+        if self.fullscreen:
+            self.input.extend(data)
+            if self.input == b"\x1bOA":
+                self.input.clear()
+                return b"\x1b[5;5Harrow-up received"
+            if self.input == b"\x03":
+                self.input.clear()
+                self.fullscreen = False
+                return b"\x1b[?1l\x1b[?1049l\r\ninterrupt received\r\n"
+            assert b"\x1bOA".startswith(self.input), self.input
+            return b""
+
+        self.input.extend(data)
+        if self.input == b"z":
+            self.input.clear()
+            return b"key z received before Enter\r\n"
+        if b"\r" not in self.input:
+            return b""
+        line, _, remainder = self.input.partition(b"\r")
+        self.input = bytearray(remainder)
+        if line == b"fullscreen":
+            self.fullscreen = True
+            return b"\x1b[?1049h\x1b[2J\x1b[4;5H\x1b[32mfullscreen fixture\x1b[0m\x1b[?1h"
+        return b"echo: " + line + b"\r\n"
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(10)
@@ -250,6 +284,7 @@ class Handler(socketserver.StreamRequestHandler):
         channel = None
         forward_channel = None
         sftp = None
+        gui_terminal = GuiTerminal() if os.environ.get("SSH_BUILD_GUI_TERMINAL") == "1" else None
         while True:
             packet = peer.read()
             code, fields = packet[0], Fields(packet[1:])
@@ -286,8 +321,16 @@ class Handler(socketserver.StreamRequestHandler):
                 request, response = fields.string(), fields.take(1)
                 if request == b"subsystem" and fields.string() == b"sftp":
                     sftp = Sftp()
+                if request == b"pty-req" and gui_terminal is not None:
+                    assert fields.string() == b"xterm-256color"
+                    assert fields.integer() > 1 and fields.integer() > 1
                 if request == b"window-change":
-                    assert fields.integer() == 101 and fields.integer() == 31
+                    columns, rows = fields.integer(), fields.integer()
+                    if gui_terminal is None:
+                        assert (columns, rows) == (101, 31)
+                    else:
+                        assert columns > 1 and rows > 1
+                        self.data(peer, channel, f"\r\nviewport {columns}x{rows}\r\n".encode())
                 if response == b"\x01":
                     supported = request in (b"pty-req", b"shell", b"window-change") or sftp is not None
                     peer.send((b"\x63" if supported else b"\x64") + u32(channel))
@@ -302,6 +345,10 @@ class Handler(socketserver.StreamRequestHandler):
                     for frame in sftp.receive(data):
                         for start in range(0, len(frame), 16000):
                             self.data(peer, channel, frame[start:start + 16000])
+                elif gui_terminal is not None:
+                    response = gui_terminal.receive(data)
+                    if response:
+                        self.data(peer, channel, response)
                 else:
                     self.data(peer, channel, b"echo: " + data + b"\n")
             elif code == 97 and channel is not None:

@@ -1,6 +1,7 @@
+use crate::terminal::{self, Metrics, Modifiers, Terminal};
 use ssh_build_core::{
-    Auth, Connection, Event, FileAction, Mode, Profile, RemoteEntry, Settings, Transcript,
-    remote_child, verify_windows_runtime,
+    Auth, Connection, Event, FileAction, Mode, Profile, RemoteEntry, Settings, remote_child,
+    verify_windows_runtime,
 };
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -16,18 +17,19 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_CENTER, SS_CENTERIMAGE};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_LINESCROLL, EM_SETCUEBANNER,
-    EM_SETLIMITTEXT, EM_SETMARGINS, EM_SETSEL, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS,
-    ODS_SELECTED,
+    DRAWITEMSTRUCT, EM_SETMARGINS, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
 };
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
     SetProcessDpiAwarenessContext,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows_sys::Win32::UI::Input::Ime::{
+    CFS_POINT, COMPOSITIONFORM, ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-mod color {
+pub(crate) mod color {
     include!(concat!(env!("OUT_DIR"), "/colors.rs"));
 }
 
@@ -41,10 +43,7 @@ const SAVE: i32 = 107;
 const PROFILES: i32 = 108;
 const SESSIONS: i32 = 109;
 const TERMINAL: i32 = 110;
-const INPUT: i32 = 111;
-const SEND: i32 = 112;
 const STOP: i32 = 113;
-const INTERRUPT: i32 = 114;
 const REMOVE: i32 = 115;
 const PROTOCOL: i32 = 116;
 const FILE_PATH: i32 = 117;
@@ -55,6 +54,7 @@ const FILE_UPLOAD: i32 = 121;
 const FILE_DOWNLOAD: i32 = 122;
 const FORWARD: i32 = 123;
 const TIMER: usize = 1;
+const TERMINAL_CLASS: &str = "SshBuildTerminal";
 const MODES: [Mode; 5] = [
     Mode::Terminal,
     Mode::Sftp,
@@ -66,7 +66,8 @@ const MODES: [Mode; 5] = [
 struct Session {
     profile: Profile,
     connection: Option<Connection>,
-    transcript: Transcript,
+    terminal: Option<Box<Terminal>>,
+    pty_size: (u16, u16),
     status: String,
     ready: bool,
     error: bool,
@@ -101,19 +102,18 @@ struct App {
     profiles: HWND,
     sessions_list: HWND,
     terminal: HWND,
-    input: HWND,
     connect: HWND,
     save: HWND,
-    send: HWND,
     stop: HWND,
-    interrupt: HWND,
     remove: HWND,
     forward: HWND,
     protocol: HWND,
     file_path: HWND,
     file_list: HWND,
     file_actions: [HWND; 4],
-    fonts: [HFONT; 3],
+    fonts: [HFONT; 4],
+    terminal_metrics: Metrics,
+    high_surrogate: Option<u16>,
     sidebar_brush: HBRUSH,
     terminal_brush: HBRUSH,
     surface_brush: HBRUSH,
@@ -285,21 +285,15 @@ impl App {
             key: edit("", KEY, 0),
             profiles: rows(PROFILES),
             sessions_list: list(SESSIONS),
-            terminal: control(
-                "EDIT",
-                "",
-                TERMINAL,
-                WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32,
-            ),
-            input: edit("", INPUT, 0),
+            terminal: control(TERMINAL_CLASS, "", TERMINAL, WS_TABSTOP),
             connect: button("连接", CONNECT),
             save: button("保存配置", SAVE),
-            send: button("发送", SEND),
             stop: button("断开", STOP),
-            interrupt: button("Ctrl+C", INTERRUPT),
             remove: button("删除", REMOVE),
             forward: button("端口转发", FORWARD),
-            fonts: [null_mut(); 3],
+            fonts: [null_mut(); 4],
+            terminal_metrics: Metrics::default(),
+            high_surrogate: None,
             protocol: list(PROTOCOL),
             file_path: edit(".", FILE_PATH, 0),
             file_list: rows(FILE_LIST),
@@ -336,14 +330,6 @@ impl App {
         }
         send(app.protocol, CB_SETCURSEL, 0, 0);
         app.sync_actions();
-        send(
-            app.input,
-            EM_SETCUEBANNER,
-            0,
-            wide("输入命令").as_ptr() as isize,
-        );
-        let _ = send(app.input, EM_SETLIMITTEXT, 16 * 1024, 0);
-        let _ = send(app.terminal, EM_SETLIMITTEXT, 512 * 1024, 0);
         app.layout();
         app
     }
@@ -376,6 +362,7 @@ impl App {
             make(15, 400, "Segoe UI"),
             make(26, 600, "Segoe UI"),
             make(14, 400, "Consolas"),
+            make(14, 700, "Consolas"),
         ];
         for hwnd in self
             .labels
@@ -393,10 +380,7 @@ impl App {
                 self.sessions_list,
                 self.connect,
                 self.save,
-                self.send,
                 self.stop,
-                self.interrupt,
-                self.input,
                 self.remove,
                 self.forward,
                 self.protocol,
@@ -429,7 +413,6 @@ impl App {
             self.user,
             self.secret,
             self.key,
-            self.input,
             self.file_path,
         ] {
             let pad = self.dp(8);
@@ -440,13 +423,7 @@ impl App {
                 (pad << 16 | pad) as isize,
             );
         }
-        send(self.terminal, WM_SETFONT, fonts[2] as usize, 1);
-        send(
-            self.terminal,
-            EM_SETMARGINS,
-            (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
-            (self.dp(12) << 16 | self.dp(12)) as isize,
-        );
+        self.terminal_metrics = Metrics::measure(self.terminal, fonts[2], self.dp(12), self.dp(2));
         for old_font in std::mem::replace(&mut self.fonts, fonts) {
             if !old_font.is_null() {
                 unsafe {
@@ -545,10 +522,8 @@ impl App {
             work_w,
             32,
         );
-        place(self.terminal, work_x, body_top, work_w, body_height);
-        place(self.input, work_x, footer + 3, work_w - 156, 35);
-        place(self.send, work_x + work_w - 146, footer, 66, 41);
-        place(self.interrupt, work_x + work_w - 72, footer, 72, 41);
+        let terminal_height = (height - body_top - 36).max(1);
+        place(self.terminal, work_x, body_top, work_w, terminal_height);
 
         place(self.file_path, work_x, body_top + 2, work_w - 110, 34);
         place(
@@ -575,16 +550,10 @@ impl App {
             );
         }
 
-        let size = (
-            ((work_w - 24) / 8).max(1) as u16,
-            (body_height / 18).max(1) as u16,
-        );
-        if self.terminal_size != size {
-            self.terminal_size = size;
-            if let Some(connection) = self.current_session().and_then(|s| s.connection.as_ref()) {
-                connection.resize(size.0, size.1);
-            }
-        }
+        self.terminal_size = self
+            .terminal_metrics
+            .size(scale(work_w), scale(terminal_height));
+        self.resize_terminal();
         unsafe {
             RedrawWindow(
                 self.window,
@@ -724,7 +693,9 @@ impl App {
             status: format!("正在连接 {}", profile.endpoint()),
             profile,
             connection: Some(connection),
-            transcript: Transcript::default(),
+            terminal: matches!(mode, Mode::Terminal)
+                .then(|| Box::new(Terminal::new(self.terminal_size))),
+            pty_size: self.terminal_size,
             ready: false,
             error: false,
             mode,
@@ -806,9 +777,16 @@ impl App {
                 let index = send(self.sessions_list, CB_GETCURSEL, 0, 0) as usize;
                 if index < self.sessions.len() {
                     self.current = Some(index);
-                    set_text(self.input, "");
+                    self.high_surrogate = None;
+                    self.resize_terminal();
                     self.render_directory();
                     self.render(true);
+                    if self
+                        .current_session()
+                        .is_some_and(|session| !session.files())
+                    {
+                        unsafe { SetFocus(self.terminal) };
+                    }
                 }
             }
             PROTOCOL if notification == CBN_SELCHANGE => {
@@ -826,32 +804,13 @@ impl App {
                 set_text(self.key, "");
                 self.update_auth_field(mode);
             }
-            SEND | INTERRUPT => {
-                let input = if id == INTERRUPT {
-                    vec![3]
-                } else {
-                    let mut bytes = get_text(self.input).into_bytes();
-                    bytes.push(b'\r');
-                    bytes
-                };
-                let Some(connection) = self
-                    .current_session()
-                    .filter(|s| s.ready)
-                    .and_then(|s| s.connection.as_ref())
-                else {
-                    return Ok(());
-                };
-                if !connection.input(input) {
-                    return Err("远端输入队列繁忙，请重试。".into());
-                }
-                if id == SEND {
-                    set_text(self.input, "");
-                }
-            }
             STOP => {
                 if let Some(index) = self.current {
                     let session = &mut self.sessions[index];
                     session.connection = None;
+                    if let Some(terminal) = &mut session.terminal {
+                        terminal.clear_input();
+                    }
                     session.status = "已断开".into();
                     session.ready = false;
                     session.forward_port = None;
@@ -1053,6 +1012,23 @@ impl App {
         let mut dirty = false;
         let mut changed = false;
         for index in 0..self.sessions.len() {
+            let active = self.current == Some(index);
+            if let Session {
+                ready: true,
+                terminal: Some(terminal),
+                connection: Some(connection),
+                pty_size,
+                ..
+            } = &mut self.sessions[index]
+            {
+                if active
+                    && *pty_size != self.terminal_size
+                    && connection.resize(self.terminal_size.0, self.terminal_size.1)
+                {
+                    *pty_size = self.terminal_size;
+                }
+                terminal.flush(connection);
+            }
             for _ in 0..8 {
                 let Some(event) = self.sessions[index]
                     .connection
@@ -1097,25 +1073,32 @@ impl App {
                         self.sessions[index].status = format!("已连接 · {endpoint}");
                         if self.current == Some(index) {
                             unsafe {
-                                SetFocus(self.input);
+                                SetFocus(self.terminal);
                             }
                         }
                     }
                     Event::Output { text } => {
-                        self.sessions[index].transcript.append(&text);
-                        dirty |= self.current == Some(index);
+                        if let Some(terminal) = &mut self.sessions[index].terminal {
+                            terminal.process(text.as_bytes());
+                            dirty |= self.current == Some(index);
+                        }
                     }
                     Event::Error { message } => {
                         self.sessions[index].error = true;
                         self.sessions[index].status = "连接失败".into();
-                        self.sessions[index]
-                            .transcript
-                            .append(&format!("\r\n{message}\r\n"));
+                        if let Some(terminal) = &mut self.sessions[index].terminal {
+                            let detail: String =
+                                message.chars().filter(|ch| !ch.is_control()).collect();
+                            terminal.process(format!("\r\n{detail}\r\n").as_bytes());
+                        }
                         dirty |= self.current == Some(index);
                     }
                     Event::Closed => {
                         let session = &mut self.sessions[index];
                         session.connection = None;
+                        if let Some(terminal) = &mut session.terminal {
+                            terminal.clear_input();
+                        }
                         session.ready = false;
                         session.forward_port = None;
                         if !session.error {
@@ -1168,6 +1151,184 @@ impl App {
         }
     }
 
+    fn resize_terminal(&mut self) {
+        if let Some(terminal) = self
+            .current
+            .and_then(|i| self.sessions[i].terminal.as_mut())
+        {
+            terminal.resize(self.terminal_size);
+        }
+        unsafe { InvalidateRect(self.terminal, null(), 0) };
+    }
+
+    fn terminal_view(&self) -> Option<&Terminal> {
+        self.current_session()?.terminal.as_deref()
+    }
+
+    fn change_terminal(&mut self, change: impl FnOnce(&mut Terminal)) {
+        if let Some(terminal) = self
+            .current
+            .and_then(|i| self.sessions[i].terminal.as_deref_mut())
+        {
+            change(terminal);
+            unsafe { InvalidateRect(self.terminal, null(), 0) };
+        }
+    }
+
+    fn terminal_bytes(&mut self, data: &[u8]) {
+        let Some(index) = self.current else { return };
+        let Session {
+            ready: true,
+            terminal: Some(terminal),
+            connection: Some(connection),
+            ..
+        } = &mut self.sessions[index]
+        else {
+            return;
+        };
+        if terminal.queue(data) {
+            terminal.flush(connection);
+            unsafe { InvalidateRect(self.terminal, null(), 0) };
+        } else {
+            self.sessions[index].status = "终端输入缓冲已满".into();
+            self.render(false);
+        }
+    }
+
+    fn terminal_char(&mut self, unit: u16, alt: bool) {
+        let mut utf16 = [unit, 0];
+        let text = match unit {
+            0xd800..=0xdbff => {
+                self.high_surrogate = Some(unit);
+                return;
+            }
+            0xdc00..=0xdfff => {
+                let Some(high) = self.high_surrogate.take() else {
+                    return;
+                };
+                utf16 = [high, unit];
+                String::from_utf16_lossy(&utf16)
+            }
+            _ => {
+                self.high_surrogate = None;
+                if unit == 8 && !Modifiers::current().ctrl {
+                    "\x7f".into()
+                } else {
+                    String::from_utf16_lossy(&utf16[..1])
+                }
+            }
+        };
+        if alt {
+            let mut data = Vec::with_capacity(text.len() + 1);
+            data.push(27);
+            data.extend_from_slice(text.as_bytes());
+            self.terminal_bytes(&data);
+        } else {
+            self.terminal_bytes(text.as_bytes());
+        }
+    }
+
+    fn terminal_key(&mut self, key: u16, mods: Modifiers) -> bool {
+        if mods.ctrl && !mods.alt && key == VK_TAB {
+            unsafe { SetFocus(self.sessions_list) };
+            return true;
+        }
+        if mods.ctrl && mods.shift && !mods.alt {
+            if key == b'C' as u16 {
+                self.copy_terminal();
+                return true;
+            }
+            if key == b'V' as u16 {
+                self.paste_terminal();
+                return true;
+            }
+        }
+        if mods.shift && !mods.ctrl && !mods.alt && matches!(key, VK_PRIOR | VK_NEXT) {
+            self.change_terminal(|terminal| {
+                let lines = isize::from(terminal.screen().size().0.get().saturating_sub(1) as i16);
+                terminal.scroll(if key == VK_PRIOR { lines } else { -lines });
+            });
+            return true;
+        }
+        let application_cursor = self
+            .terminal_view()
+            .is_some_and(|terminal| terminal.screen().application_cursor());
+        if let Some(data) = terminal::key_bytes(key, mods, application_cursor) {
+            self.terminal_bytes(&data);
+            return true;
+        }
+        false
+    }
+
+    fn paste_terminal(&mut self) {
+        if !self
+            .current_session()
+            .is_some_and(|s| s.ready && !s.files())
+        {
+            return;
+        }
+        let Some(text) = terminal::read_clipboard(self.terminal) else {
+            return;
+        };
+        let bracketed = self
+            .terminal_view()
+            .is_some_and(|terminal| terminal.screen().bracketed_paste());
+        let Some(data) = terminal::paste_bytes(&text, bracketed) else {
+            if let Some(index) = self.current {
+                self.sessions[index].status = "粘贴文本超过终端缓冲区限制".into();
+                self.render(false);
+            }
+            return;
+        };
+        if !data.is_empty() {
+            self.terminal_bytes(&data);
+        }
+    }
+
+    fn copy_terminal(&self) {
+        if let Some(text) = self.terminal_view().and_then(Terminal::selected_text) {
+            terminal::write_clipboard(self.terminal, &text);
+        }
+    }
+
+    fn paint_terminal(&self, dc: HDC) {
+        let mut bounds = RECT::default();
+        unsafe { GetClientRect(self.terminal, &mut bounds) };
+        if let Some(terminal) = self.terminal_view() {
+            let cursor = unsafe { GetFocus() } == self.terminal
+                && self.current_session().is_some_and(|s| s.ready);
+            terminal::paint(
+                dc,
+                &bounds,
+                terminal,
+                self.terminal_metrics,
+                [self.fonts[2], self.fonts[3]],
+                cursor,
+            );
+        } else {
+            unsafe { FillRect(dc, &bounds, self.terminal_brush) };
+        }
+    }
+
+    fn place_ime(&self) {
+        let Some(view) = self.terminal_view() else {
+            return;
+        };
+        let (x, y) = self.terminal_metrics.cursor(view.screen());
+        unsafe {
+            let context = ImmGetContext(self.terminal);
+            if !context.is_null() {
+                let form = COMPOSITIONFORM {
+                    dwStyle: CFS_POINT,
+                    ptCurrentPos: POINT { x, y },
+                    rcArea: RECT::default(),
+                };
+                ImmSetCompositionWindow(context, &form);
+                ImmReleaseContext(self.terminal, context);
+            }
+        }
+    }
+
     fn render(&self, content: bool) {
         if let Some(session) = self.current_session() {
             let ink = if session.error {
@@ -1183,18 +1344,9 @@ impl App {
             if get_text(self.subtitle) != session.status {
                 set_text(self.subtitle, &session.status);
             }
-            if content {
-                let old_lines = send(self.terminal, EM_GETLINECOUNT, 0, 0);
-                let first_line = send(self.terminal, EM_GETFIRSTVISIBLELINE, 0, 0);
-                let follow = first_line + self.terminal_size.1 as isize >= old_lines - 2;
-                set_text(self.terminal, &session.transcript.render("\r\n"));
-                if follow {
-                    send(self.terminal, EM_SETSEL, usize::MAX, -1);
-                    send(self.terminal, WM_VSCROLL, SB_BOTTOM as usize, 0);
-                } else {
-                    send(self.terminal, EM_LINESCROLL, 0, first_line);
-                }
-            }
+        }
+        if content || self.current_session().is_some_and(|session| !session.ready) {
+            unsafe { InvalidateRect(self.terminal, null(), 0) };
         }
         self.sync_actions();
     }
@@ -1230,22 +1382,14 @@ impl App {
                 self.sessions_list,
                 if session.is_some() { SW_SHOW } else { SW_HIDE },
             );
-            for hwnd in [self.input, self.send, self.interrupt, self.terminal] {
-                ShowWindow(
-                    hwnd,
-                    if session.is_none() || files {
-                        SW_HIDE
-                    } else {
-                        SW_SHOW
-                    },
-                );
-                if hwnd != self.terminal {
-                    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
-                        hwnd,
-                        (enabled && !files).into(),
-                    );
-                }
-            }
+            ShowWindow(
+                self.terminal,
+                if session.is_none() || files {
+                    SW_HIDE
+                } else {
+                    SW_SHOW
+                },
+            );
             for hwnd in self
                 .file_actions
                 .into_iter()
@@ -1373,7 +1517,7 @@ impl App {
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) {
-        let primary = matches!(item.CtlID as i32, CONNECT | SEND | FILE_UPLOAD);
+        let primary = matches!(item.CtlID as i32, CONNECT | FILE_UPLOAD);
         let disabled = item.itemState & ODS_DISABLED != 0;
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focus = item.itemState & ODS_FOCUS != 0;
@@ -1446,12 +1590,10 @@ struct ControlPalette {
     title: HWND,
     logo: HWND,
     subtitle: HWND,
-    terminal: HWND,
     saved_hint: HWND,
-    fields: [HWND; 11],
+    fields: [HWND; 10],
     captions: [HWND; 7],
     status_ink: Rc<Cell<COLORREF>>,
-    terminal_brush: HBRUSH,
     surface_brush: HBRUSH,
     accent_brush: HBRUSH,
     field_brush: HBRUSH,
@@ -1464,7 +1606,6 @@ impl ControlPalette {
             title: app.title,
             logo: app.logo,
             subtitle: app.subtitle,
-            terminal: app.terminal,
             saved_hint: app.saved_hint,
             fields: [
                 app.host,
@@ -1473,7 +1614,6 @@ impl ControlPalette {
                 app.secret,
                 app.key,
                 app.file_path,
-                app.input,
                 app.profiles,
                 app.file_list,
                 app.sessions_list,
@@ -1489,7 +1629,6 @@ impl ControlPalette {
                 app.labels[6],
             ],
             status_ink: Rc::clone(&app.status_ink),
-            terminal_brush: app.terminal_brush,
             surface_brush: app.surface_brush,
             accent_brush: app.accent_brush,
             field_brush: app.field_brush,
@@ -1498,9 +1637,7 @@ impl ControlPalette {
     }
 
     fn brush(&self, target: HWND, dc: HDC) -> HBRUSH {
-        let (background, foreground, brush) = if target == self.terminal {
-            (color::TERMINAL, color::ON_TERMINAL, self.terminal_brush)
-        } else if target == self.title {
+        let (background, foreground, brush) = if target == self.title {
             (color::SURFACE, color::ON_SURFACE, self.surface_brush)
         } else if target == self.logo {
             (
@@ -1525,6 +1662,164 @@ impl ControlPalette {
             SetTextColor(dc, foreground);
         }
         brush
+    }
+}
+
+fn handles_raw_key(key: u16, mods: Modifiers) -> bool {
+    (mods.ctrl && !mods.alt && (key == VK_TAB || (mods.shift && matches!(key, 0x43 | 0x56))))
+        || terminal::key_bytes(key, mods, false).is_some()
+}
+
+unsafe extern "system" fn terminal_procedure(
+    hwnd: HWND,
+    event: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> LRESULT {
+    unsafe {
+        let pointer = GetWindowLongPtrW(GetParent(hwnd), GWLP_USERDATA) as *const WindowState;
+        if pointer.is_null() {
+            return DefWindowProcW(hwnd, event, w, l);
+        }
+        let state = &(*pointer).app;
+        match event {
+            WM_GETDLGCODE => return (DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTTAB) as isize,
+            WM_ERASEBKGND => return 1,
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut paint);
+                if let Ok(app) = state.try_borrow() {
+                    app.paint_terminal(dc);
+                } else {
+                    // A native dialog can pump paint messages during an App mutation.
+                    PostMessageW(hwnd, WM_APP + 1, 0, 0);
+                }
+                EndPaint(hwnd, &paint);
+                return 0;
+            }
+            WM_PRINTCLIENT => {
+                if let Ok(app) = state.try_borrow() {
+                    app.paint_terminal(w as HDC);
+                }
+                return 0;
+            }
+            WM_GETTEXT | WM_GETTEXTLENGTH => {
+                if let Ok(app) = state.try_borrow() {
+                    let Some(terminal) = app.terminal_view() else {
+                        return 0;
+                    };
+                    let text = terminal.screen().contents().replace('\n', "\r\n");
+                    if event == WM_GETTEXTLENGTH {
+                        return text.encode_utf16().count() as isize;
+                    }
+                    if l == 0 || w == 0 {
+                        return 0;
+                    }
+                    let buffer = l as *mut u16;
+                    let result: Vec<u16> = text.encode_utf16().take(w - 1).collect();
+                    std::ptr::copy_nonoverlapping(result.as_ptr(), buffer, result.len());
+                    *buffer.add(result.len()) = 0;
+                    return result.len() as isize;
+                }
+                return 0;
+            }
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    app.high_surrogate = None;
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+            WM_IME_STARTCOMPOSITION => {
+                if let Ok(app) = state.try_borrow() {
+                    app.place_ime();
+                }
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    if app.terminal_key(w as u16, Modifiers::current()) {
+                        return 0;
+                    }
+                }
+            }
+            WM_CHAR | WM_SYSCHAR => {
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    app.terminal_char(w as u16, event == WM_SYSCHAR && !Modifiers::current().ctrl);
+                }
+                return 0;
+            }
+            WM_UNICHAR => {
+                if w == 0xffff {
+                    return 1;
+                }
+                if let (Some(ch), Ok(mut app)) = (char::from_u32(w as u32), state.try_borrow_mut())
+                {
+                    let mut bytes = [0u8; 4];
+                    app.terminal_bytes(ch.encode_utf8(&mut bytes).as_bytes());
+                }
+                return 0;
+            }
+            WM_LBUTTONDOWN => {
+                SetFocus(hwnd);
+                SetCapture(hwnd);
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    let metrics = app.terminal_metrics;
+                    app.change_terminal(|terminal| {
+                        terminal.begin_selection(metrics.point(l, terminal.screen()));
+                    });
+                }
+                return 0;
+            }
+            WM_MOUSEMOVE if GetCapture() == hwnd => {
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    let metrics = app.terminal_metrics;
+                    app.change_terminal(|terminal| {
+                        terminal.extend_selection(metrics.point(l, terminal.screen()));
+                    });
+                }
+                return 0;
+            }
+            WM_LBUTTONUP => {
+                if GetCapture() == hwnd {
+                    if let Ok(mut app) = state.try_borrow_mut() {
+                        let metrics = app.terminal_metrics;
+                        app.change_terminal(|terminal| {
+                            terminal.extend_selection(metrics.point(l, terminal.screen()));
+                            terminal.end_selection();
+                        });
+                    }
+                    ReleaseCapture();
+                }
+                return 0;
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((w >> 16) as i16) as isize;
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    app.change_terminal(|terminal| {
+                        terminal.scroll(delta.signum() * (delta.abs() / 120).max(1) * 3)
+                    });
+                }
+                return 0;
+            }
+            WM_COPY | WM_PASTE => {
+                if let Ok(mut app) = state.try_borrow_mut() {
+                    if event == WM_COPY {
+                        app.copy_terminal();
+                    } else {
+                        app.paste_terminal();
+                    }
+                }
+                return 0;
+            }
+            message if message == WM_APP + 1 => {
+                // Defer instead of synchronously borrowing the outer window during painting.
+                if state.try_borrow().is_ok() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                return 0;
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, event, w, l)
     }
 }
 
@@ -1626,6 +1921,17 @@ pub fn run() {
         if RegisterClassW(&style) == 0 {
             return;
         }
+        let terminal_class = wide(TERMINAL_CLASS);
+        let terminal_style = WNDCLASSW {
+            lpfnWndProc: Some(terminal_procedure),
+            hInstance: instance,
+            lpszClassName: terminal_class.as_ptr(),
+            hCursor: LoadCursorW(null_mut(), IDC_IBEAM),
+            ..Default::default()
+        };
+        if RegisterClassW(&terminal_style) == 0 {
+            return;
+        }
         let dpi = GetDpiForSystem().max(96) as i32;
         let mut area = RECT::default();
         let (mut width, mut height) = (1140 * dpi / 96, 760 * dpi / 96);
@@ -1682,9 +1988,14 @@ pub fn run() {
         SetFocus(state.app.borrow().host);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            let input = state.app.borrow().input;
-            if msg.message == WM_KEYDOWN && msg.wParam == 13 && msg.hwnd == input {
-                SendMessageW(hwnd, WM_COMMAND, SEND as usize, 0);
+            let terminal = state.app.borrow().terminal;
+            if msg.hwnd == terminal && (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) {
+                let skip_translate = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+                    && handles_raw_key(msg.wParam as u16, Modifiers::current());
+                if !skip_translate {
+                    TranslateMessage(&msg);
+                }
+                DispatchMessageW(&msg);
             } else if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
