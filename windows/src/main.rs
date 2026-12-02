@@ -3,6 +3,10 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod command_store;
+#[cfg(windows)]
+mod commands;
+#[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
 mod terminal;

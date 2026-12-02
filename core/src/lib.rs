@@ -120,6 +120,8 @@ fn lock_settings(file: &std::fs::File) -> io::Result<()> {
 pub struct Settings {
     pub profiles: Vec<Profile>,
     pub trusted_hosts: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows_favorite_commands: Option<String>,
 }
 
 impl Settings {

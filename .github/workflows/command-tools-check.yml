@@ -1,0 +1,61 @@
+name: Verify Windows command tools
+on:
+  push:
+    branches: [windows-command-tools-check]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      RUSTUP_TOOLCHAIN: '1.97.1'
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Rust and the SSH fixture
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install cryptography
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Format and test the source
+        shell: pwsh
+        run: |
+          $rust = @('core/src/lib.rs', 'windows/src/app.rs', 'windows/src/main.rs', 'windows/src/terminal.rs', 'windows/src/command_store.rs', 'windows/src/commands.rs')
+          rustfmt --edition 2024 --config skip_children=true @rust
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --workspace
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($path in $rust) {
+            $bytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path))
+            Write-Output "CMD_SOURCE $path BEGIN"
+            for ($i = 0; $i -lt $bytes.Length; $i += 6000) {
+              Write-Output $bytes.Substring($i, [Math]::Min(6000, $bytes.Length - $i))
+            }
+            Write-Output "CMD_SOURCE $path END"
+          }
+
+      - name: Build and verify the Windows package
+        shell: pwsh
+        run: |
+          $git = (Get-Command git.exe).Source
+          $root = Split-Path (Split-Path $git -Parent) -Parent
+          $runtime = Join-Path $root 'mingw64/bin'
+          if (!(Test-Path -LiteralPath (Join-Path $runtime 'libssh2-1.dll'))) {
+            $runtime = Join-Path $env:ProgramFiles 'Git/mingw64/bin'
+          }
+          ./scripts/build-windows.ps1 -RuntimeBin $runtime
+          ./scripts/verify-ui.ps1 -RuntimeBin $runtime -VerifyCommandStorage
+
+      - name: Upload the verified Windows package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ssh-build-windows-command-tools
+          path: target/ssh-build-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14

@@ -259,6 +259,11 @@ class GuiTerminal:
         if self.input == b"z":
             self.input.clear()
             return b"key z received before Enter\r\n"
+        if self.input in (b"pw\t", b"wh\t"):
+            self.input.clear()
+            return b"completion request reached the shell\r\n"
+        if self.input == b"pwd":
+            return b"favorite staged without Enter\r\n"
         if b"\r" not in self.input:
             return b""
         line, _, remainder = self.input.partition(b"\r")
@@ -271,7 +276,7 @@ class GuiTerminal:
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        self.connection.settimeout(10)
+        self.connection.settimeout(40 if os.environ.get("SSH_BUILD_GUI_TERMINAL") == "1" else 10)
         peer = Peer(self.rfile, self.wfile)
         try:
             peer.handshake(self.server.identity)
