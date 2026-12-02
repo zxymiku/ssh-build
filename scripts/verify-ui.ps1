@@ -64,12 +64,14 @@ function Wait-Verify([string]$Failure, [scriptblock]$Ready) {
 
 Push-Location $root
 try {
-    $directory = Join-Path $root 'target/windows-preview'
-    if (!(Test-Path -LiteralPath (Join-Path $directory 'ssh-build-windows.exe'))) {
+    $archive = Join-Path $root 'target/ssh-build-windows-x64.zip'
+    if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
         & (Join-Path $PSScriptRoot 'build-windows.ps1') -RuntimeBin $RuntimeBin
     }
     $testPath = Join-Path $root "target/verification/ui-$PID"
     $null = New-Item -ItemType Directory -Force -Path $testPath
+    $directory = Join-Path $testPath 'extracted package'
+    Expand-Archive -LiteralPath $archive -DestinationPath $directory
     $env:SSH_BUILD_FIXTURE_COUNT = Join-Path $testPath 'auth-count.txt'
     $env:SSH_BUILD_FIXTURE_PORT = Join-Path $testPath 'ssh-port.txt'
     $env:SSH_BUILD_DATA_DIR = $testPath
@@ -84,7 +86,7 @@ try {
             }
         }
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        $app = Start-Process -FilePath (Join-Path $directory 'ssh-build-windows.exe') -WorkingDirectory $directory -PassThru -WindowStyle Hidden
+        $app = Start-Process -FilePath (Join-Path $directory 'ssh-build-windows.exe') -WorkingDirectory $testPath -PassThru -WindowStyle Hidden
         $window = Wait-Verify 'Win32 application window did not start.' {
             $hwnd = [SshBuildUi]::Find($app.Id, 'SSH Build')
             if ($hwnd -ne [IntPtr]::Zero -and [SshBuildUi]::GetDlgItem($hwnd, 101) -ne [IntPtr]::Zero) { $hwnd }

@@ -26,15 +26,15 @@ macro_rules! curl_api {
         impl Api {
             fn load() -> Result<Self, String> {
                 #[cfg(windows)]
+                let library = crate::windows_runtime::load(crate::windows_runtime::FTP_DLL)?;
+                #[cfg(not(windows))]
                 let library = {
-                    let path = std::env::current_exe().map_err(|_| "无法确定程序目录。")?.with_file_name("libcurl-4.dll");
-                    unsafe { libloading::os::windows::Library::load_with_flags(path, 0x100 | 0x800) }.map(Library::from)
+                    #[cfg(target_os = "android")]
+                    let result = unsafe { Library::new("libcurl.so") };
+                    #[cfg(not(target_os = "android"))]
+                    let result = unsafe { Library::new("libcurl.so.4") };
+                    result.map_err(|_| "无法加载 FTP/FTPS 运行库。")?
                 };
-                #[cfg(target_os = "android")]
-                let library = unsafe { Library::new("libcurl.so") };
-                #[cfg(all(not(windows), not(target_os = "android")))]
-                let library = unsafe { Library::new("libcurl.so.4") };
-                let library = library.map_err(|_| "无法加载 FTP/FTPS 运行库。")?;
                 $(let $name = *unsafe { library.get::<$signature>(concat!($symbol, "\0").as_bytes()) }
                     .map_err(|_| format!("FTP 库缺少接口 {}。", $symbol))?;)+
                 Ok(Self { _library: library, $($name),+ })

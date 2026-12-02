@@ -1,11 +1,12 @@
 use ssh_build_core::{
     Auth, Connection, Event, FileAction, Mode, Profile, RemoteEntry, Settings, Transcript,
-    remote_child,
+    remote_child, verify_windows_runtime,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
@@ -121,6 +122,7 @@ struct App {
     workspace: RECT,
     field_brush: HBRUSH,
     accent_brush: HBRUSH,
+    status_ink: Rc<Cell<COLORREF>>,
     settings: Settings,
     settings_path: Result<PathBuf, String>,
     sessions: Vec<Session>,
@@ -315,6 +317,7 @@ impl App {
             workspace: RECT::default(),
             field_brush: unsafe { CreateSolidBrush(color::SURFACE_HIGH) },
             accent_brush: unsafe { CreateSolidBrush(color::PRIMARY_CONTAINER) },
+            status_ink: Rc::new(Cell::new(color::ON_SURFACE_VARIANT)),
             settings: loaded.unwrap_or_default(),
             settings_path,
             sessions: Vec::new(),
@@ -665,6 +668,7 @@ impl App {
 
     fn open(&mut self) -> Result<(), String> {
         let profile = self.profile()?;
+        verify_windows_runtime(profile.mode)?;
         let location = self
             .settings_path
             .as_ref()
@@ -1166,6 +1170,16 @@ impl App {
 
     fn render(&self, content: bool) {
         if let Some(session) = self.current_session() {
+            let ink = if session.error {
+                color::ERROR
+            } else if session.ready {
+                color::SUCCESS
+            } else {
+                color::ON_SURFACE_VARIANT
+            };
+            if self.status_ink.replace(ink) != ink {
+                unsafe { InvalidateRect(self.subtitle, null(), 1) };
+            }
             if get_text(self.subtitle) != session.status {
                 set_text(self.subtitle, &session.status);
             }
@@ -1258,53 +1272,6 @@ impl App {
                 (enabled && !files).into(),
             );
         }
-    }
-
-    fn brush(&self, target: HWND, dc: HDC) -> HBRUSH {
-        let fields = [
-            self.host,
-            self.port,
-            self.user,
-            self.secret,
-            self.key,
-            self.file_path,
-            self.input,
-            self.profiles,
-            self.file_list,
-            self.sessions_list,
-            self.protocol,
-        ];
-        let (background, foreground, brush) = if target == self.terminal {
-            (color::TERMINAL, color::ON_TERMINAL, self.terminal_brush)
-        } else if target == self.title {
-            (color::SURFACE, color::ON_SURFACE, self.surface_brush)
-        } else if target == self.logo {
-            (
-                color::PRIMARY_CONTAINER,
-                color::ON_PRIMARY_CONTAINER,
-                self.accent_brush,
-            )
-        } else if target == self.saved_hint || fields.contains(&target) {
-            (color::SURFACE_HIGH, color::ON_SURFACE, self.field_brush)
-        } else {
-            let foreground = if target == self.subtitle {
-                match self.current_session() {
-                    Some(session) if session.error => color::ERROR,
-                    Some(session) if session.ready => color::SUCCESS,
-                    _ => color::ON_SURFACE_VARIANT,
-                }
-            } else if target == self.empty_hint || self.labels[1..].contains(&target) {
-                color::ON_SURFACE_VARIANT
-            } else {
-                color::ON_SURFACE
-            };
-            (color::SURFACE_CONTAINER, foreground, self.sidebar_brush)
-        };
-        unsafe {
-            SetBkColor(dc, background);
-            SetTextColor(dc, foreground);
-        }
-        brush
     }
 
     fn paint_workspace(&self, dc: HDC) {
@@ -1470,15 +1437,110 @@ impl Drop for App {
     }
 }
 
+struct WindowState {
+    app: RefCell<App>,
+    palette: ControlPalette,
+}
+
+struct ControlPalette {
+    title: HWND,
+    logo: HWND,
+    subtitle: HWND,
+    terminal: HWND,
+    saved_hint: HWND,
+    fields: [HWND; 11],
+    captions: [HWND; 7],
+    status_ink: Rc<Cell<COLORREF>>,
+    terminal_brush: HBRUSH,
+    surface_brush: HBRUSH,
+    accent_brush: HBRUSH,
+    field_brush: HBRUSH,
+    sidebar_brush: HBRUSH,
+}
+
+impl ControlPalette {
+    fn new(app: &App) -> Self {
+        Self {
+            title: app.title,
+            logo: app.logo,
+            subtitle: app.subtitle,
+            terminal: app.terminal,
+            saved_hint: app.saved_hint,
+            fields: [
+                app.host,
+                app.port,
+                app.user,
+                app.secret,
+                app.key,
+                app.file_path,
+                app.input,
+                app.profiles,
+                app.file_list,
+                app.sessions_list,
+                app.protocol,
+            ],
+            captions: [
+                app.empty_hint,
+                app.labels[1],
+                app.labels[2],
+                app.labels[3],
+                app.labels[4],
+                app.labels[5],
+                app.labels[6],
+            ],
+            status_ink: Rc::clone(&app.status_ink),
+            terminal_brush: app.terminal_brush,
+            surface_brush: app.surface_brush,
+            accent_brush: app.accent_brush,
+            field_brush: app.field_brush,
+            sidebar_brush: app.sidebar_brush,
+        }
+    }
+
+    fn brush(&self, target: HWND, dc: HDC) -> HBRUSH {
+        let (background, foreground, brush) = if target == self.terminal {
+            (color::TERMINAL, color::ON_TERMINAL, self.terminal_brush)
+        } else if target == self.title {
+            (color::SURFACE, color::ON_SURFACE, self.surface_brush)
+        } else if target == self.logo {
+            (
+                color::PRIMARY_CONTAINER,
+                color::ON_PRIMARY_CONTAINER,
+                self.accent_brush,
+            )
+        } else if target == self.saved_hint || self.fields.contains(&target) {
+            (color::SURFACE_HIGH, color::ON_SURFACE, self.field_brush)
+        } else {
+            let foreground = if target == self.subtitle {
+                self.status_ink.get()
+            } else if self.captions.contains(&target) {
+                color::ON_SURFACE_VARIANT
+            } else {
+                color::ON_SURFACE
+            };
+            (color::SURFACE_CONTAINER, foreground, self.sidebar_brush)
+        };
+        unsafe {
+            SetBkColor(dc, background);
+            SetTextColor(dc, foreground);
+        }
+        brush
+    }
+}
+
 unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut RefCell<App>;
+        let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
         match event {
-            WM_SIZE | WM_DPICHANGED | WM_COMMAND | WM_TIMER | WM_CTLCOLORSTATIC
-            | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_DRAWITEM | WM_PAINT | WM_PRINTCLIENT
+            // Native controls may request their colors while a command is updating their text.
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if !pointer.is_null() => {
+                return (*pointer).palette.brush(l as HWND, w as HDC) as isize;
+            }
+            WM_SIZE | WM_DPICHANGED | WM_COMMAND | WM_TIMER | WM_DRAWITEM | WM_PAINT
+            | WM_PRINTCLIENT
                 if !pointer.is_null() =>
             {
-                if let Ok(mut app) = (*pointer).try_borrow_mut() {
+                if let Ok(mut app) = (*pointer).app.try_borrow_mut() {
                     match event {
                         WM_SIZE => app.layout(),
                         WM_DPICHANGED => {
@@ -1496,14 +1558,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM
                             app.layout();
                         }
                         WM_COMMAND => {
-                            if let Err(error) = app.command((w & 0xffff) as i32, (w >> 16) as u32) {
+                            let result = app.command((w & 0xffff) as i32, (w >> 16) as u32);
+                            drop(app);
+                            if let Err(error) = result {
                                 message(hwnd, "无法完成操作", &error, MB_ICONERROR);
                             }
                         }
                         WM_TIMER => app.poll(),
-                        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-                            return app.brush(l as HWND, w as HDC) as isize;
-                        }
                         WM_DRAWITEM => {
                             let item = &*(l as *const DRAWITEMSTRUCT);
                             if matches!(
@@ -1537,7 +1598,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM
                 };
                 return 0;
             }
-            WM_CLOSE if !pointer.is_null() && (*pointer).try_borrow().is_err() => return 0,
+            WM_CLOSE if !pointer.is_null() && (*pointer).app.try_borrow().is_err() => return 0,
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER);
                 PostQuitMessage(0);
@@ -1600,8 +1661,16 @@ pub fn run() {
                 std::mem::size_of::<COLORREF>() as u32,
             );
         }
-        let app = Box::new(RefCell::new(App::new(hwnd)));
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*app as *const RefCell<App>) as isize);
+        let app = App::new(hwnd);
+        let state = Box::new(WindowState {
+            palette: ControlPalette::new(&app),
+            app: RefCell::new(app),
+        });
+        SetWindowLongPtrW(
+            hwnd,
+            GWLP_USERDATA,
+            (&*state as *const WindowState) as isize,
+        );
         SetTimer(hwnd, TIMER, 40, None);
         ShowWindow(hwnd, SW_SHOW);
         RedrawWindow(
@@ -1610,10 +1679,10 @@ pub fn run() {
             null_mut(),
             RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
         );
-        SetFocus(app.borrow().host);
+        SetFocus(state.app.borrow().host);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            let input = app.borrow().input;
+            let input = state.app.borrow().input;
             if msg.message == WM_KEYDOWN && msg.wParam == 13 && msg.hwnd == input {
                 SendMessageW(hwnd, WM_COMMAND, SEND as usize, 0);
             } else if IsDialogMessageW(hwnd, &msg) == 0 {
@@ -1621,6 +1690,6 @@ pub fn run() {
                 DispatchMessageW(&msg);
             }
         }
-        drop(app);
+        drop(state);
     }
 }

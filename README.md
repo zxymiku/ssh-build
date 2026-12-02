@@ -16,7 +16,7 @@ Windows 将连接表单和已保存的主机放在侧栏。终端和远端文件
 .\scripts\build-windows.ps1 -RuntimeBin 'C:\Program Files\Git\mingw64\bin'
 ```
 
-可执行文件和运行库位于 `target/windows-preview`。脚本默认选用 Schannel。需在测试环境使用 OpenSSL 时传递 `-TlsBackend OpenSSL`，输出位于 `target/windows-preview-openssl`。FTPS 检查证书链和主机名。Windows 界面可在连接表单中指定本次 FTPS 会话使用的 CA 文件。源码包提供构建脚本，第三方二进制由本机安装目录提供。
+构建会输出 `target/ssh-build-windows-x64.zip`，内含 EXE 和配套 DLL。请完整解压后运行其中的 `ssh-build-windows.exe`。也可以从 `target/windows-preview` 直接运行。脚本默认选用 Schannel。需在测试环境使用 OpenSSL 时传递 `-TlsBackend OpenSSL`，输出位于 `target/windows-preview-openssl`。FTPS 检查证书链和主机名。Windows 界面可在连接表单中指定本次 FTPS 会话使用的 CA 文件。源码包提供构建脚本，第三方二进制由本机安装目录提供。
 
 ## Android 构建
 

@@ -3,6 +3,11 @@ mod ftp;
 mod sftp;
 mod ssh;
 mod transcript;
+#[cfg(windows)]
+mod windows_runtime;
+
+#[cfg(windows)]
+pub use windows_runtime::verify_windows_runtime;
 
 pub use transcript::Transcript;
 

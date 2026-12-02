@@ -69,19 +69,17 @@ bindings! {
 
 pub(crate) fn open_library() -> Result<Library, String> {
     #[cfg(windows)]
-    let result = {
-        let path = std::env::current_exe()
-            .map_err(|_| "无法确定程序目录。")?
-            .with_file_name("libssh2-1.dll");
-        // Restrict transitive lookup to the DLL folder and System32.
-        unsafe { libloading::os::windows::Library::load_with_flags(path, 0x100 | 0x800) }
-            .map(Library::from)
-    };
-    #[cfg(target_os = "android")]
-    let result = unsafe { Library::new("libssh2.so") };
-    #[cfg(all(not(windows), not(target_os = "android")))]
-    let result = unsafe { Library::new("libssh2.so.1") };
-    result.map_err(|_| "无法加载 SSH 运行库。请检查程序包中的 libssh2 及其依赖。".into())
+    {
+        crate::windows_runtime::load(crate::windows_runtime::SSH_DLL)
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "android")]
+        let result = unsafe { Library::new("libssh2.so") };
+        #[cfg(not(target_os = "android"))]
+        let result = unsafe { Library::new("libssh2.so.1") };
+        result.map_err(|_| "无法加载 SSH 运行库。请检查程序包中的 libssh2 及其依赖。".into())
+    }
 }
 
 fn api() -> Result<&'static Api, String> {
