@@ -27,7 +27,6 @@ printf 'no\n' | "$(dirname "$manager")/avdmanager" --silent create avd --force -
 config="$ANDROID_AVD_HOME/ssh-build-ui.avd/config.ini"
 sed -i '/^disk\.dataPartition\.size=/d' "$config"
 printf "\ndisk.dataPartition.size=2048M\n" >> "$config"
-(cd "$(dirname "$apk")" && sha256sum --check app-debug.apk.sha256)
 df -h "$ANDROID_AVD_HOME"
 adb start-server
 "$ANDROID_HOME/emulator/emulator" -avd ssh-build-ui -port 5554 -no-window -no-audio \
@@ -74,6 +73,20 @@ for setting in window_animation_scale transition_animation_scale animator_durati
   adb shell settings put global "$setting" 0
 done
 adb shell settings put secure show_ime_with_hard_keyboard 1
+apk_ready=
+for attempt in $(seq 1 24); do
+  if gh run download "$APK_BUILD_RUN" --repo "$GITHUB_REPOSITORY" \
+      --name ssh-build-android-debug --dir "$(dirname "$apk")" 2> "$RUNNER_TEMP/ssh-build-download.log"; then
+    apk_ready=1
+    break
+  fi
+  sleep 10
+done
+if [[ "$apk_ready" != 1 ]]; then
+  cat "$RUNNER_TEMP/ssh-build-download.log"
+  exit 1
+fi
+(cd "$(dirname "$apk")" && sha256sum --check app-debug.apk.sha256)
 adb install "$apk"
 
 fixture_python=python3
