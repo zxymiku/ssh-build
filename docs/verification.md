@@ -22,7 +22,7 @@
 
 - 依赖源不可达时使用评审稿预留的 libssh2 适配器。本机 Windows 开发库是 WinCNG 构建，当前 SSH 实测使用 RSA-SHA2 和密码。Ed25519、ECDSA 和受口令保护的私钥须用目标发布构建验证。
 - Windows 构建脚本保留 Schannel 默认配置。当前执行环境返回 `SEC_E_NO_CREDENTIALS`，现场改用 OpenSSL 完成 FTPS 回环验证。默认 Schannel 的 FTPS 互操作须在有正常 TLS 凭据的 Windows 环境复验。
-- Android Studio、API 35 SDK、NDK、Gradle 发行包和 Android Rust 目标未就绪。Gradle 与 Google SDK 下载端点在当前环境不可达。Android 界面、SAF、生命周期、双 ABI APK、16 KB 真机和 TalkBack 验证待完成。
+- 本机 Android 构建工具链未就绪。GitHub Actions 已完成两种 ABI 的调试 APK 构建与对齐检查。Android 界面交互、SAF、生命周期、16 KB 真机和 TalkBack 验证待完成。
 - Google `designmd` CLI 未命中离线缓存。结构、令牌引用及文字对比度采用项目验证脚本检查。
 
 ## 原计划的待完成项
@@ -36,6 +36,13 @@
 
 本次实测覆盖早期实现及指定回环场景。Windows 和 Android 的发版指标以评审稿第 4、5 节的规定场景为准。
 
-## Android CI 本地检查
+## Android GitHub Actions 验证
 
-2026-12-02 新增 GitHub Actions Android 构建。已检查工作流结构、Bash 语法和 APK 检查器，后者能拒绝缺失本机库、ABI 错误、ELF 对齐不合格及压缩的 `.so` 文件。Rust 工作区测试仍通过。GitHub 仓库推送和实际工作流结果待有可用的 GitHub 会话后记录。
+2026-12-02 · 验证提交 `f56a98d` · [GitHub Actions 运行](https://github.com/zxymiku/ssh-build/actions/runs/46776304460)
+
+- `:app:assembleDebug` 和 `:app:lintDebug` 通过。
+- `arm64-v8a` 和 `x86_64` 均包含 Rust JNI、libssh2 和 libcurl。全部本机库通过 16 KB ELF 检查，APK 通过 ZIP 对齐检查。
+- `apksigner` 验证调试签名通过。构建产物包含 `app-debug.apk` 和 `app-debug.apk.sha256`。 [下载构建产物](https://github.com/zxymiku/ssh-build/actions/runs/46776304460/artifacts/15556085154)
+- 本地 YAML、Bash 和 APK 检查器测试通过。APK 检查器拒绝缺失本机库、错误 ABI、ELF 对齐不足及压缩的本机库。
+
+本次验证覆盖 Android 调试构建。真机安装、交互和协议互操作留待后续验证。

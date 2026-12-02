@@ -2,7 +2,7 @@
 
 Windows 和 Android 的原生 Linux 远程管理客户端。项目以 [评审计划](docs/Linux-Remote-Client-Design.md) 为验收依据。双端颜色来自 [DESIGN.md](DESIGN.md)，设计文件采用 [Google Stitch DESIGN.md](https://github.com/google-labs-code/design.md) 格式。
 
-当前是技术验证版本。Windows 已构建并运行，Android 源码和 JNI 已接入，APK 和真机验证待完成。实测条件与未完成项记录在 [验证记录](docs/verification.md)。
+当前是技术验证版本。Windows 已构建并运行，Android 调试 APK 已通过 GitHub Actions 编译和打包验证，真机运行验证待完成。实测条件与未完成项记录在 [验证记录](docs/verification.md)。
 
 ## Windows 构建
 
@@ -31,6 +31,8 @@ Windows 和 Android 的原生 Linux 远程管理客户端。项目以 [评审计
 `Android build` 会在 `main` 推送、面向 `main` 的拉取请求和手动运行时构建。Ubuntu runner 安装固定版本的 Android SDK、NDK、Gradle 和 Rust，从上游源码编译两个 ABI 的 libssh2、libcurl 及 JNI，并按 `DESIGN.md` 生成 Android 颜色资源。
 
 通过后可在运行详情页下载 `ssh-build-android-debug`，内含调试签名 APK 和 SHA-256。工作流检查 Android Lint、APK 签名、两种 ABI 的本机库、16 KB ELF 与 ZIP 对齐以及 FTPS CA 证书包。真机安装和远程协议互操作另行验收。
+
+[已通过的 Android 构建](https://github.com/zxymiku/ssh-build/actions/runs/46776304460) · [下载调试 APK 和校验文件](https://github.com/zxymiku/ssh-build/actions/runs/46776304460/artifacts/15556085154)
 
 从尚未建立远端的工作区首次发布时，可在已登录 GitHub CLI 的 PowerShell 运行 `.\scripts\publish-android-ci.ps1`。脚本创建当前账号下的私有 `ssh-build` 仓库，推送 `main`，并等待该提交的 Android 工作流完成。
 
