@@ -26,7 +26,7 @@ jobs:
       - name: Format and test the source
         shell: pwsh
         run: |
-          $rust = @('core/src/lib.rs', 'windows/src/app.rs', 'windows/src/main.rs', 'windows/src/terminal.rs', 'windows/src/command_store.rs', 'windows/src/commands.rs')
+          $rust = @('windows/build.rs', 'core/src/lib.rs', 'windows/src/app.rs', 'windows/src/main.rs', 'windows/src/terminal.rs', 'windows/src/command_store.rs', 'windows/src/commands.rs')
           rustfmt --edition 2024 --config skip_children=true @rust
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --workspace
