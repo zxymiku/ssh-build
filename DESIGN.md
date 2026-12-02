@@ -1,61 +1,65 @@
 ---
 version: alpha
-name: SSH Build
-description: A native workstation for Linux remote sessions.
+name: SSH Build for Windows
+description: A native desktop workspace for connections, terminals, and remote files.
 colors:
-  primary: "#415F91"
-  on-primary: "#FFFFFF"
-  surface: "#F8F9FD"
-  surface-container: "#EBEFF8"
-  on-surface: "#182238"
-  on-surface-variant: "#46536A"
-  outline: "#626F86"
-  terminal: "#101827"
-  on-terminal: "#DCE7FC"
-  error: "#9D291F"
+  primary: "#B6C8FF"
+  on-primary: "#16264C"
+  primary-container: "#283C65"
+  on-primary-container: "#E0E8FF"
+  surface: "#10151E"
+  surface-container: "#171F2D"
+  surface-high: "#202B3C"
+  on-surface: "#F2F5FC"
+  on-surface-variant: "#B4BED1"
+  divider: "#303B51"
+  terminal: "#0C111A"
+  on-terminal: "#DAEEE7"
+  success: "#79DCC0"
+  error: "#FFB4AE"
 typography:
-  headline: {fontFamily: Segoe UI, fontSize: 24px, fontWeight: 600}
-  body: {fontFamily: Segoe UI, fontSize: 14px, lineHeight: 1.45}
-  terminal: {fontFamily: monospace, fontSize: 14px, lineHeight: 1.35}
+  heading: {fontFamily: Segoe UI, fontSize: 25px, fontWeight: 600}
+  body: {fontFamily: Segoe UI, fontSize: 15px, fontWeight: 400}
+  terminal: {fontFamily: Consolas, fontSize: 14px}
 rounded:
-  field: 8px
-  panel: 16px
-  full: 999px
+  control: 10px
+  panel: 14px
 spacing:
-  small: 8px
-  medium: 16px
-  large: 24px
-  touch: 48px
+  compact: 8px
+  panel: 16px
+  gutter: 20px
 components:
-  workspace: {backgroundColor: "{colors.surface}", textColor: "{colors.on-surface}", typography: "{typography.headline}"}
-  connection-panel: {backgroundColor: "{colors.surface-container}", textColor: "{colors.on-surface-variant}", rounded: "{rounded.panel}"}
-  button-primary: {backgroundColor: "{colors.primary}", textColor: "{colors.on-primary}", typography: "{typography.body}", rounded: "{rounded.full}", height: "{spacing.touch}"}
-  field: {backgroundColor: "{colors.surface}", textColor: "{colors.on-surface}", rounded: "{rounded.field}"}
-  terminal: {backgroundColor: "{colors.terminal}", textColor: "{colors.on-terminal}", typography: "{typography.terminal}", rounded: "{rounded.panel}"}
-  focus: {backgroundColor: "{colors.surface}", textColor: "{colors.outline}"}
-  error: {backgroundColor: "{colors.surface}", textColor: "{colors.error}"}
+  workspace: {backgroundColor: "{colors.surface}", textColor: "{colors.on-surface}", typography: "{typography.heading}"}
+  panel: {backgroundColor: "{colors.surface-container}", textColor: "{colors.on-surface}", rounded: "{rounded.panel}"}
+  button-primary: {backgroundColor: "{colors.primary}", textColor: "{colors.on-primary}", rounded: "{rounded.control}"}
+  fields: {backgroundColor: "{colors.surface-high}", textColor: "{colors.on-surface}"}
+  selection: {backgroundColor: "{colors.primary-container}", textColor: "{colors.on-primary-container}"}
+  terminal: {backgroundColor: "{colors.terminal}", textColor: "{colors.on-terminal}", typography: "{typography.terminal}"}
+  supporting-text: {backgroundColor: "{colors.surface-container}", textColor: "{colors.on-surface-variant}"}
+  connected: {backgroundColor: "{colors.surface-container}", textColor: "{colors.success}"}
+  error: {backgroundColor: "{colors.surface-container}", textColor: "{colors.error}"}
 ---
 
 ## Overview
 
-The desktop workspace puts connection setup next to the session. The current connection and its status remain visible during terminal use. [Android design tokens and layout](android/DESIGN.md) cover the Android client.
+Keep connection setup and saved hosts in a left panel. Give the active session the remaining window area. The same palette carries over to the [Android workspace](android/DESIGN.md).
 
 ## Colors
 
-Use blue for the primary connection action. The slate terminal surface separates remote output from local controls. Show connection state and errors in text as well as color.
+Use slate for the workspace and blue for the primary action, interactive focus and selection. Reserve near-black for terminal output. Status and errors use text in addition to color.
 
 ## Typography
 
-Use Segoe UI on Windows and Roboto on Android for controls and labels. Use Consolas and Android's system monospace family for terminal text. Keep the host key fingerprint selectable and preserve it verbatim.
+Use Segoe UI for the desktop controls and Consolas for commands and output. Preserve SSH fingerprints verbatim so they can be checked against the server.
 
 ## Layout
 
-Use a 24-unit outer margin and a 16-unit gap between panels. Stack controls on narrow windows. Android controls have a minimum 48 dp touch target. The terminal takes the remaining space after connection controls.
+Use 20 logical pixels around the workspace and 16 between panels. Keep SSH commands under the transcript. File sessions use the same workspace for the current path, file list and transfer controls. Size the two columns with the window and scale metrics with the current monitor DPI.
 
 ## Shapes
 
-Use outlined fields, softly rounded panels, and a pill-shaped primary button.
+Use softly rounded panels and buttons with clear keyboard focus. Keep native input and file controls.
 
 ## Components
 
-The connection panel contains host, port, user, and authentication controls, followed by one connect action. Show the terminal input only when useful. A first-contact dialog names the endpoint and displays its SHA-256 fingerprint. A changed key stops the connection before authentication.
+The saved-connection list fills the connection form on selection. Show a single active session with a switcher and its status. The unused workspace shows how to start a connection. Display host trust confirmation before authentication.

@@ -4,7 +4,11 @@ Windows 和 Android 的原生 Linux 远程管理客户端。项目以 [评审计
 
 当前是技术验证版本。Windows 已构建并运行，Android 调试 APK 已通过 GitHub Actions 编译和打包验证，真机运行验证待完成。实测条件与未完成项记录在 [验证记录](docs/verification.md)。
 
+[下载 Android 预览版 APK 和校验文件](https://github.com/zxymiku/ssh-build/releases/tag/v0.1.0-android-preview.1)
+
 ## Windows 构建
+
+Windows 将连接表单和已保存的主机放在侧栏。终端和远端文件共用右侧工作区，可在其中切换会话。
 
 需要 Windows 11 x64、Rust 1.97.1 和 MSVC。开发验证用的 libssh2/libcurl 可从已安装的 Git for Windows `mingw64/bin` 目录读取。
 

@@ -7,17 +7,23 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemServices::{SS_CENTER, SS_CENTERIMAGE};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_LINESCROLL, EM_SETLIMITTEXT,
-    EM_SETMARGINS, EM_SETSEL, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
+    DRAWITEMSTRUCT, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_LINESCROLL, EM_SETCUEBANNER,
+    EM_SETLIMITTEXT, EM_SETMARGINS, EM_SETSEL, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS,
+    ODS_SELECTED,
 };
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
+    SetProcessDpiAwarenessContext,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 mod color {
@@ -78,8 +84,12 @@ impl Session {
 
 struct App {
     window: HWND,
+    logo: HWND,
     title: HWND,
     subtitle: HWND,
+    empty_title: HWND,
+    empty_hint: HWND,
+    saved_hint: HWND,
     session_title: HWND,
     labels: [HWND; 7],
     host: HWND,
@@ -108,6 +118,9 @@ struct App {
     surface_brush: HBRUSH,
     dpi: i32,
     sidebar: RECT,
+    workspace: RECT,
+    field_brush: HBRUSH,
+    accent_brush: HBRUSH,
     settings: Settings,
     settings_path: Result<PathBuf, String>,
     sessions: Vec<Session>,
@@ -206,7 +219,24 @@ impl App {
                 "COMBOBOX",
                 "",
                 id,
-                WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                WS_TABSTOP
+                    | WS_VSCROLL
+                    | CBS_DROPDOWNLIST as u32
+                    | CBS_OWNERDRAWFIXED as u32
+                    | CBS_HASSTRINGS as u32,
+            )
+        };
+        let rows = |id| {
+            control(
+                "LISTBOX",
+                "",
+                id,
+                WS_TABSTOP
+                    | WS_VSCROLL
+                    | LBS_NOTIFY as u32
+                    | LBS_NOINTEGRALHEIGHT as u32
+                    | LBS_OWNERDRAWFIXED as u32
+                    | LBS_HASSTRINGS as u32,
             )
         };
         let settings_path = std::env::var_os("SSH_BUILD_DATA_DIR")
@@ -225,11 +255,20 @@ impl App {
         let settings_path = loaded.as_ref().err().cloned().map_or(settings_path, Err);
         let mut app = Self {
             window,
+            logo: control("STATIC", ">_", 0, SS_CENTER | SS_CENTERIMAGE),
             title: label("SSH Build"),
             subtitle: label(status),
-            session_title: label("SSH 终端"),
+            empty_title: control("STATIC", "暂无会话", 0, SS_CENTER | SS_CENTERIMAGE),
+            empty_hint: control(
+                "STATIC",
+                "填写连接信息，或选择已保存的主机。",
+                0,
+                SS_CENTER | SS_CENTERIMAGE,
+            ),
+            saved_hint: label("暂无已保存的主机"),
+            session_title: label("工作区"),
             labels: [
-                label("快速连接"),
+                label("新建连接"),
                 label("主机或 IP"),
                 label("端口"),
                 label("用户名"),
@@ -242,35 +281,26 @@ impl App {
             user: edit("", USER, 0),
             secret: edit("", SECRET, ES_PASSWORD as u32),
             key: edit("", KEY, 0),
-            profiles: list(PROFILES),
+            profiles: rows(PROFILES),
             sessions_list: list(SESSIONS),
             terminal: control(
                 "EDIT",
-                "连接到主机后，远端 Shell 输出将在这里显示。",
+                "",
                 TERMINAL,
                 WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32,
             ),
             input: edit("", INPUT, 0),
             connect: button("连接", CONNECT),
-            save: button("保存", SAVE),
+            save: button("保存配置", SAVE),
             send: button("发送", SEND),
             stop: button("断开", STOP),
             interrupt: button("Ctrl+C", INTERRUPT),
             remove: button("删除", REMOVE),
-            forward: button("SSH 本地转发", FORWARD),
+            forward: button("端口转发", FORWARD),
             fonts: [null_mut(); 3],
             protocol: list(PROTOCOL),
             file_path: edit(".", FILE_PATH, 0),
-            file_list: control(
-                "LISTBOX",
-                "",
-                FILE_LIST,
-                WS_TABSTOP
-                    | WS_VSCROLL
-                    | WS_BORDER
-                    | LBS_NOTIFY as u32
-                    | LBS_NOINTEGRALHEIGHT as u32,
-            ),
+            file_list: rows(FILE_LIST),
             file_actions: [
                 button("打开路径", FILE_OPEN),
                 button("新建目录", FILE_MKDIR),
@@ -282,6 +312,9 @@ impl App {
             terminal_brush: unsafe { CreateSolidBrush(color::TERMINAL) },
             dpi: 96,
             sidebar: RECT::default(),
+            workspace: RECT::default(),
+            field_brush: unsafe { CreateSolidBrush(color::SURFACE_HIGH) },
+            accent_brush: unsafe { CreateSolidBrush(color::PRIMARY_CONTAINER) },
             settings: loaded.unwrap_or_default(),
             settings_path,
             sessions: Vec::new(),
@@ -300,6 +333,12 @@ impl App {
         }
         send(app.protocol, CB_SETCURSEL, 0, 0);
         app.sync_actions();
+        send(
+            app.input,
+            EM_SETCUEBANNER,
+            0,
+            wide("输入命令").as_ptr() as isize,
+        );
         let _ = send(app.input, EM_SETLIMITTEXT, 16 * 1024, 0);
         let _ = send(app.terminal, EM_SETLIMITTEXT, 512 * 1024, 0);
         app.layout();
@@ -340,7 +379,8 @@ impl App {
             .into_iter()
             .chain([
                 self.subtitle,
-                self.session_title,
+                self.empty_hint,
+                self.saved_hint,
                 self.host,
                 self.port,
                 self.user,
@@ -364,7 +404,39 @@ impl App {
         {
             send(hwnd, WM_SETFONT, fonts[0] as usize, 1);
         }
-        send(self.title, WM_SETFONT, fonts[1] as usize, 1);
+        for title in [
+            self.title,
+            self.logo,
+            self.labels[0],
+            self.session_title,
+            self.empty_title,
+        ] {
+            send(title, WM_SETFONT, fonts[1] as usize, 1);
+        }
+        for combo in [self.protocol, self.sessions_list] {
+            send(combo, CB_SETITEMHEIGHT, usize::MAX, self.dp(28) as isize);
+            send(combo, CB_SETITEMHEIGHT, 0, self.dp(32) as isize);
+        }
+        for list in [self.profiles, self.file_list] {
+            send(list, LB_SETITEMHEIGHT, 0, self.dp(32) as isize);
+        }
+        for edit in [
+            self.host,
+            self.port,
+            self.user,
+            self.secret,
+            self.key,
+            self.input,
+            self.file_path,
+        ] {
+            let pad = self.dp(8);
+            send(
+                edit,
+                EM_SETMARGINS,
+                (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+                (pad << 16 | pad) as isize,
+            );
+        }
         send(self.terminal, WM_SETFONT, fonts[2] as usize, 1);
         send(
             self.terminal,
@@ -382,91 +454,141 @@ impl App {
     }
 
     fn layout(&mut self) {
-        let mut screen = RECT::default();
-        unsafe {
-            GetClientRect(self.window, &mut screen);
-        }
-        let width = screen.right * 96 / self.dpi;
-        let height = screen.bottom * 96 / self.dpi;
-        let margin = 24;
-        let side_width = 292;
-        let x = 40;
-        let right = margin + side_width + 16;
-        let right_width = (width - right - margin).max(300);
-        let scale = |value| value * self.dpi / 96;
-        let place = |hwnd, x, y, w, h| unsafe {
-            MoveWindow(hwnd, scale(x), scale(y), scale(w), scale(h), 1)
+        let mut client = RECT::default();
+        unsafe { GetClientRect(self.window, &mut client) };
+        let width = client.right * 96 / self.dpi;
+        let height = client.bottom * 96 / self.dpi;
+        let left = 20;
+        let top = 72;
+        let side = (width / 3).clamp(284, 324);
+        let right = left + side + 16;
+        let x = left + 16;
+        let col = side - 32;
+        let work_x = right + 16;
+        let work_w = (width - work_x - 36).max(1);
+        let footer = (height - 72).max(330);
+        let body_top = 195;
+        let body_height = footer - body_top - 12;
+        let dpi = self.dpi;
+        let scale = |value| value * dpi / 96;
+        let place = |hwnd, x, y, w: i32, h: i32| unsafe {
+            MoveWindow(
+                hwnd,
+                scale(x),
+                scale(y),
+                scale(w.max(1)),
+                scale(h.max(1)),
+                0,
+            )
         };
-        place(self.title, margin, 17, 250, 36);
-        place(self.subtitle, right, 25, right_width, 42);
+
+        place(self.logo, left, 18, 40, 36);
+        place(self.title, left + 52, 21, 250, 34);
         self.sidebar = RECT {
-            left: self.dp(margin),
-            top: self.dp(70),
-            right: self.dp(margin + side_width),
-            bottom: self.dp(576),
+            left: self.dp(left),
+            top: self.dp(top),
+            right: self.dp(left + side),
+            bottom: self.dp(height - 20),
         };
-        place(self.labels[0], x, 86, 220, 22);
-        place(self.protocol, x + 153, 81, 105, 110);
-        place(self.labels[1], x, 120, 182, 20);
-        place(self.labels[2], x + 194, 120, 62, 20);
-        place(self.host, x, 142, 182, 29);
-        place(self.port, x + 194, 142, 66, 29);
-        place(self.labels[3], x, 183, 260, 20);
-        place(self.user, x, 205, 260, 29);
-        place(self.labels[4], x, 246, 260, 20);
-        place(self.secret, x, 268, 260, 29);
-        place(self.labels[5], x, 309, 260, 20);
-        place(self.key, x, 331, 260, 29);
-        place(self.connect, x, 378, 160, 48);
-        place(self.save, x + 170, 378, 90, 48);
-        place(self.labels[6], x, 462, 260, 20);
-        place(self.profiles, x, 485, 176, 180);
-        place(self.remove, x + 187, 484, 73, 35);
-        place(self.forward, x, 530, 260, 36);
-        place(self.session_title, right, 73, 130, 23);
-        place(self.sessions_list, right + 120, 67, right_width - 120, 200);
-        let terminal_height = (height - 186).max(180);
-        place(self.terminal, right, 108, right_width, terminal_height);
-        let input_top = 118 + terminal_height;
-        place(self.input, right, input_top + 4, right_width - 218, 35);
-        place(self.send, right + right_width - 211, input_top, 62, 42);
-        place(self.interrupt, right + right_width - 142, input_top, 67, 42);
-        place(self.stop, right + right_width - 68, input_top, 68, 42);
-        place(self.file_path, right, 109, right_width - 112, 32);
+        self.workspace = RECT {
+            left: self.dp(right),
+            top: self.dp(top),
+            right: self.dp(width - 20),
+            bottom: self.dp(height - 20),
+        };
+
+        place(self.labels[0], x, 91, col - 122, 33);
+        place(self.protocol, x + col - 112, 90, 112, 224);
+        let host_width = col - 82;
+        place(self.labels[1], x, 139, host_width, 21);
+        place(self.labels[2], x + host_width + 10, 139, 72, 21);
+        place(self.host, x, 161, host_width, 33);
+        place(self.port, x + host_width + 10, 161, 72, 33);
+        let field_step = if height < 630 { 60 } else { 68 };
+        for (label, field, y) in [
+            (self.labels[3], self.user, 207),
+            (self.labels[4], self.secret, 207 + field_step),
+            (self.labels[5], self.key, 207 + field_step * 2),
+        ] {
+            place(label, x, y, col, 20);
+            place(field, x, y + 22, col, 33);
+        }
+        let actions_top = 213 + field_step * 3;
+        let list_top = actions_top + 102;
+        place(self.connect, x, actions_top, col - 100, 42);
+        place(self.save, x + col - 90, actions_top, 90, 42);
+        place(self.labels[6], x, actions_top + 66, col - 84, 24);
+        place(self.remove, x + col - 70, actions_top + 57, 70, 34);
+        place(self.profiles, x, list_top, col, height - list_top - 36);
+        place(self.saved_hint, x + 12, list_top + 10, col - 24, 24);
+
+        place(self.session_title, work_x, 90, work_w - 194, 35);
+        place(self.forward, work_x + work_w - 184, 89, 106, 37);
+        place(self.stop, work_x + work_w - 68, 89, 68, 37);
+        place(self.subtitle, work_x, 127, work_w, 22);
+        place(self.sessions_list, work_x, 154, work_w, 215);
+
+        place(
+            self.empty_title,
+            work_x,
+            body_top + body_height / 2 - 46,
+            work_w,
+            38,
+        );
+        place(
+            self.empty_hint,
+            work_x,
+            body_top + body_height / 2,
+            work_w,
+            32,
+        );
+        place(self.terminal, work_x, body_top, work_w, body_height);
+        place(self.input, work_x, footer + 3, work_w - 156, 35);
+        place(self.send, work_x + work_w - 146, footer, 66, 41);
+        place(self.interrupt, work_x + work_w - 72, footer, 72, 41);
+
+        place(self.file_path, work_x, body_top + 2, work_w - 110, 34);
         place(
             self.file_actions[0],
-            right + right_width - 103,
-            106,
-            103,
+            work_x + work_w - 100,
+            body_top,
+            100,
             38,
         );
         place(
             self.file_list,
-            right,
-            151,
-            right_width,
-            (terminal_height - 42).max(120),
+            work_x,
+            body_top + 48,
+            work_w,
+            body_height - 48,
         );
-        for (index, offset) in [0, 107, 181].into_iter().enumerate() {
+        for (index, offset) in [0, 106, 188].into_iter().enumerate() {
             place(
                 self.file_actions[index + 1],
-                right + offset,
-                input_top,
-                if index == 0 { 100 } else { 67 },
-                42,
+                work_x + offset,
+                footer,
+                if index == 0 { 96 } else { 72 },
+                41,
             );
         }
-        self.terminal_size = (
-            ((right_width - 24) / 8).max(1) as u16,
-            (terminal_height / 18).max(1) as u16,
+
+        let size = (
+            ((work_w - 24) / 8).max(1) as u16,
+            (body_height / 18).max(1) as u16,
         );
-        if let Some(session) = self.current_session()
-            && let Some(connection) = &session.connection
-        {
-            connection.resize(self.terminal_size.0, self.terminal_size.1);
+        if self.terminal_size != size {
+            self.terminal_size = size;
+            if let Some(connection) = self.current_session().and_then(|s| s.connection.as_ref()) {
+                connection.resize(size.0, size.1);
+            }
         }
         unsafe {
-            InvalidateRect(self.window, null(), 1);
+            RedrawWindow(
+                self.window,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            );
         }
     }
 
@@ -475,7 +597,7 @@ impl App {
     }
 
     fn reload_profiles(&self) {
-        send(self.profiles, CB_RESETCONTENT, 0, 0);
+        send(self.profiles, LB_RESETCONTENT, 0, 0);
         for profile in &self.settings.profiles {
             let title = format!(
                 "{} · {}@{}",
@@ -485,10 +607,21 @@ impl App {
             );
             send(
                 self.profiles,
-                CB_ADDSTRING,
+                LB_ADDSTRING,
                 0,
                 wide(&title).as_ptr() as isize,
             );
+        }
+        unsafe {
+            ShowWindow(
+                self.saved_hint,
+                if self.settings.profiles.is_empty() {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            );
+            EnableWindow(self.remove, 0);
         }
     }
 
@@ -639,7 +772,7 @@ impl App {
                 set_text(self.subtitle, "已保存连接配置");
             }
             REMOVE => {
-                let index = send(self.profiles, CB_GETCURSEL, 0, 0) as usize;
+                let index = send(self.profiles, LB_GETCURSEL, 0, 0) as usize;
                 if let Some(profile) = self.settings.profiles.get(index).cloned() {
                     self.settings_update(|settings| {
                         settings.profiles.retain(|entry| entry != &profile);
@@ -649,12 +782,13 @@ impl App {
                     set_text(self.subtitle, "已删除连接配置");
                 }
             }
-            PROFILES if notification == CBN_SELCHANGE => {
+            PROFILES if notification == LBN_SELCHANGE => {
                 if let Some(profile) =
                     self.settings
                         .profiles
-                        .get(send(self.profiles, CB_GETCURSEL, 0, 0) as usize)
+                        .get(send(self.profiles, LB_GETCURSEL, 0, 0) as usize)
                 {
+                    unsafe { EnableWindow(self.remove, 1) };
                     set_text(self.host, &profile.host);
                     set_text(self.port, &profile.port.to_string());
                     set_text(self.user, &profile.user);
@@ -913,6 +1047,7 @@ impl App {
 
     fn poll(&mut self) {
         let mut dirty = false;
+        let mut changed = false;
         for index in 0..self.sessions.len() {
             for _ in 0..8 {
                 let Some(event) = self.sessions[index]
@@ -922,6 +1057,7 @@ impl App {
                 else {
                     break;
                 };
+                changed |= self.current == Some(index);
                 match event {
                     Event::Trust {
                         endpoint,
@@ -1023,7 +1159,7 @@ impl App {
                 }
             }
         }
-        if !self.sessions.is_empty() {
+        if changed {
             self.render(dirty);
         }
     }
@@ -1055,20 +1191,40 @@ impl App {
         let enabled = session.is_some_and(|s| s.ready);
         let active = session.is_some_and(|s| s.connection.is_some());
         let forward_label = if session.is_some_and(|s| s.forward_port.is_some()) {
-            "停止 SSH 本地转发"
+            "停止转发"
         } else {
-            "SSH 本地转发"
+            "端口转发"
         };
         if get_text(self.forward) != forward_label {
             set_text(self.forward, forward_label);
         }
-        let title = if files { "远端文件" } else { "SSH 终端" };
+        let title = if files {
+            "远端文件"
+        } else if session.is_some() {
+            "SSH 终端"
+        } else {
+            "工作区"
+        };
         if get_text(self.session_title) != title {
             set_text(self.session_title, title);
         }
         unsafe {
+            for hwnd in [self.empty_title, self.empty_hint] {
+                ShowWindow(hwnd, if session.is_none() { SW_SHOW } else { SW_HIDE });
+            }
+            ShowWindow(
+                self.sessions_list,
+                if session.is_some() { SW_SHOW } else { SW_HIDE },
+            );
             for hwnd in [self.input, self.send, self.interrupt, self.terminal] {
-                ShowWindow(hwnd, if files { SW_HIDE } else { SW_SHOW });
+                ShowWindow(
+                    hwnd,
+                    if session.is_none() || files {
+                        SW_HIDE
+                    } else {
+                        SW_SHOW
+                    },
+                );
                 if hwnd != self.terminal {
                     windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
                         hwnd,
@@ -1087,7 +1243,16 @@ impl App {
                     (files && enabled && !session.is_some_and(|s| s.busy)).into(),
                 );
             }
-            windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(self.stop, active.into());
+            ShowWindow(self.stop, if session.is_some() { SW_SHOW } else { SW_HIDE });
+            ShowWindow(
+                self.forward,
+                if session.is_some() && !files {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            );
+            EnableWindow(self.stop, active.into());
             windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
                 self.forward,
                 (enabled && !files).into(),
@@ -1096,19 +1261,44 @@ impl App {
     }
 
     fn brush(&self, target: HWND, dc: HDC) -> HBRUSH {
-        let sidebar = self.labels.contains(&target) || target == self.profiles;
+        let fields = [
+            self.host,
+            self.port,
+            self.user,
+            self.secret,
+            self.key,
+            self.file_path,
+            self.input,
+            self.profiles,
+            self.file_list,
+            self.sessions_list,
+            self.protocol,
+        ];
         let (background, foreground, brush) = if target == self.terminal {
             (color::TERMINAL, color::ON_TERMINAL, self.terminal_brush)
-        } else if target == self.subtitle && self.current_session().is_some_and(|s| s.error) {
-            (color::SURFACE, color::ERROR, self.surface_brush)
-        } else if sidebar {
-            (
-                color::SURFACE_CONTAINER,
-                color::ON_SURFACE_VARIANT,
-                self.sidebar_brush,
-            )
-        } else {
+        } else if target == self.title {
             (color::SURFACE, color::ON_SURFACE, self.surface_brush)
+        } else if target == self.logo {
+            (
+                color::PRIMARY_CONTAINER,
+                color::ON_PRIMARY_CONTAINER,
+                self.accent_brush,
+            )
+        } else if target == self.saved_hint || fields.contains(&target) {
+            (color::SURFACE_HIGH, color::ON_SURFACE, self.field_brush)
+        } else {
+            let foreground = if target == self.subtitle {
+                match self.current_session() {
+                    Some(session) if session.error => color::ERROR,
+                    Some(session) if session.ready => color::SUCCESS,
+                    _ => color::ON_SURFACE_VARIANT,
+                }
+            } else if target == self.empty_hint || self.labels[1..].contains(&target) {
+                color::ON_SURFACE_VARIANT
+            } else {
+                color::ON_SURFACE
+            };
+            (color::SURFACE_CONTAINER, foreground, self.sidebar_brush)
         };
         unsafe {
             SetBkColor(dc, background);
@@ -1117,82 +1307,150 @@ impl App {
         brush
     }
 
-    fn draw_button(&self, item: &DRAWITEMSTRUCT) {
-        let primary = matches!(item.CtlID as i32, CONNECT | SEND);
-        let disabled = item.itemState & ODS_DISABLED != 0;
-        let selected = item.itemState & ODS_SELECTED != 0;
-        let focus = item.itemState & ODS_FOCUS != 0;
-        let dc = item.hDC;
+    fn paint_workspace(&self, dc: HDC) {
+        unsafe {
+            let mut client = RECT::default();
+            GetClientRect(self.window, &mut client);
+            FillRect(dc, &client, self.surface_brush);
+        }
+        self.paint_panel(dc, self.sidebar);
+        self.paint_panel(dc, self.workspace);
+    }
+
+    fn paint_panel(&self, dc: HDC, rect: RECT) {
+        unsafe {
+            let pen = CreatePen(PS_SOLID, 1, color::DIVIDER);
+            let old_brush = SelectObject(dc, self.sidebar_brush);
+            let old_pen = SelectObject(dc, pen);
+            RoundRect(
+                dc,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                self.dp(28),
+                self.dp(28),
+            );
+            SelectObject(dc, old_brush);
+            SelectObject(dc, old_pen);
+            DeleteObject(pen);
+        }
+    }
+
+    fn draw_caption(&self, dc: HDC, value: &str, mut rect: RECT, ink: COLORREF, align: u32) {
+        unsafe {
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, ink);
+            let old_font = SelectObject(dc, self.fonts[0]);
+            DrawTextW(
+                dc,
+                wide(value).as_mut_ptr(),
+                -1,
+                &mut rect,
+                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SelectObject(dc, old_font);
+        }
+    }
+
+    fn draw_choice(&self, item: &DRAWITEMSTRUCT) {
+        let combo = matches!(item.CtlID as i32, PROTOCOL | SESSIONS);
+        let selected = item.itemState & ODS_SELECTED != 0 && item.itemState & ODS_COMBOBOXEDIT == 0;
+        let rect = item.rcItem;
         unsafe {
             FillRect(
-                dc,
-                &item.rcItem,
-                if matches!(item.CtlID as i32, CONNECT | SAVE | REMOVE) {
-                    self.sidebar_brush
+                item.hDC,
+                &rect,
+                if selected {
+                    self.accent_brush
                 } else {
-                    self.surface_brush
+                    self.field_brush
                 },
             );
-            let background = if disabled {
-                color::SURFACE_CONTAINER
-            } else if primary && !selected {
-                color::PRIMARY
+        }
+        if item.itemID == u32::MAX {
+            return;
+        }
+        let index = item.itemID as usize;
+        let (text_len, text) = if combo {
+            (CB_GETLBTEXTLEN, CB_GETLBTEXT)
+        } else {
+            (LB_GETTEXTLEN, LB_GETTEXT)
+        };
+        let len = send(item.hwndItem, text_len, index, 0);
+        if len < 0 {
+            return;
+        }
+        let mut value = vec![0u16; len as usize + 1];
+        let len = send(item.hwndItem, text, index, value.as_mut_ptr() as isize);
+        if len < 0 {
+            return;
+        }
+        let mut text_rect = rect;
+        text_rect.left += self.dp(12);
+        text_rect.right -= self.dp(8);
+        self.draw_caption(
+            item.hDC,
+            &String::from_utf16_lossy(&value[..len as usize]),
+            text_rect,
+            if selected {
+                color::ON_PRIMARY_CONTAINER
             } else {
-                color::SURFACE
-            };
-            let foreground = if disabled {
-                color::ON_SURFACE_VARIANT
-            } else if primary && !selected {
-                color::ON_PRIMARY
-            } else {
-                color::PRIMARY
-            };
+                color::ON_SURFACE
+            },
+            DT_LEFT,
+        );
+        if item.itemState & ODS_FOCUS != 0 {
+            unsafe { DrawFocusRect(item.hDC, &rect) };
+        }
+    }
+
+    fn draw_button(&self, item: &DRAWITEMSTRUCT) {
+        let primary = matches!(item.CtlID as i32, CONNECT | SEND | FILE_UPLOAD);
+        let disabled = item.itemState & ODS_DISABLED != 0;
+        let pressed = item.itemState & ODS_SELECTED != 0;
+        let focus = item.itemState & ODS_FOCUS != 0;
+        let (background, foreground) = if disabled {
+            (color::SURFACE_CONTAINER, color::ON_SURFACE_VARIANT)
+        } else if pressed {
+            (color::PRIMARY_CONTAINER, color::ON_PRIMARY_CONTAINER)
+        } else if primary {
+            (color::PRIMARY, color::ON_PRIMARY)
+        } else {
+            (color::SURFACE_HIGH, color::ON_SURFACE)
+        };
+        let dc = item.hDC;
+        let rect = item.rcItem;
+        unsafe {
+            FillRect(dc, &rect, self.sidebar_brush);
             let brush = CreateSolidBrush(background);
             let pen = CreatePen(
                 PS_SOLID,
                 self.dp(if focus { 2 } else { 1 }),
-                if primary && !disabled {
+                if focus || (primary && !disabled) {
                     color::PRIMARY
                 } else {
-                    color::OUTLINE
+                    color::DIVIDER
                 },
             );
             let old_brush = SelectObject(dc, brush);
             let old_pen = SelectObject(dc, pen);
-            let rect = item.rcItem;
-            let diameter = rect.bottom - rect.top;
+            let radius = self.dp(20);
             RoundRect(
                 dc,
                 rect.left + 1,
                 rect.top + 1,
                 rect.right - 1,
                 rect.bottom - 1,
-                diameter,
-                diameter,
+                radius,
+                radius,
             );
             SelectObject(dc, old_brush);
             SelectObject(dc, old_pen);
             DeleteObject(brush);
             DeleteObject(pen);
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, foreground);
-            let old_font = SelectObject(dc, self.fonts[0]);
-            let mut rect = rect;
-            let mut text = wide(&get_text(item.hwndItem));
-            DrawTextW(
-                dc,
-                text.as_mut_ptr(),
-                -1,
-                &mut rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
-            SelectObject(dc, old_font);
-            if focus {
-                let mut mark = item.rcItem;
-                InflateRect(&mut mark, -5, -5);
-                DrawFocusRect(dc, &mark);
-            }
         }
+        self.draw_caption(dc, &get_text(item.hwndItem), rect, foreground, DT_CENTER);
     }
 }
 
@@ -1202,6 +1460,8 @@ impl Drop for App {
             for resource in self.fonts.into_iter().chain([
                 self.sidebar_brush,
                 self.surface_brush,
+                self.field_brush,
+                self.accent_brush,
                 self.terminal_brush,
             ]) {
                 DeleteObject(resource);
@@ -1215,7 +1475,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM
         let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut RefCell<App>;
         match event {
             WM_SIZE | WM_DPICHANGED | WM_COMMAND | WM_TIMER | WM_CTLCOLORSTATIC
-            | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_DRAWITEM | WM_PAINT
+            | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_DRAWITEM | WM_PAINT | WM_PRINTCLIENT
                 if !pointer.is_null() =>
             {
                 if let Ok(mut app) = (*pointer).try_borrow_mut() {
@@ -1245,23 +1505,24 @@ unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM
                             return app.brush(l as HWND, w as HDC) as isize;
                         }
                         WM_DRAWITEM => {
-                            app.draw_button(&*(l as *const DRAWITEMSTRUCT));
+                            let item = &*(l as *const DRAWITEMSTRUCT);
+                            if matches!(
+                                item.CtlID as i32,
+                                PROFILES | FILE_LIST | PROTOCOL | SESSIONS
+                            ) {
+                                app.draw_choice(item);
+                            } else {
+                                app.draw_button(item);
+                            }
                             return 1;
                         }
                         WM_PAINT => {
                             let mut paint = PAINTSTRUCT::default();
                             let dc = BeginPaint(hwnd, &mut paint);
-                            let mut client = RECT::default();
-                            GetClientRect(hwnd, &mut client);
-                            FillRect(dc, &client, app.surface_brush);
-                            let brush = SelectObject(dc, app.sidebar_brush);
-                            let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-                            let r = app.sidebar;
-                            RoundRect(dc, r.left, r.top, r.right, r.bottom, app.dp(32), app.dp(32));
-                            SelectObject(dc, brush);
-                            SelectObject(dc, pen);
+                            app.paint_workspace(dc);
                             EndPaint(hwnd, &paint);
                         }
+                        WM_PRINTCLIENT => app.paint_workspace(w as HDC),
                         _ => {}
                     }
                     return 0;
@@ -1271,8 +1532,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM
                 let info = &mut *(l as *mut MINMAXINFO);
                 let dpi = (GetDpiForWindow(hwnd) as i32).max(96);
                 info.ptMinTrackSize = POINT {
-                    x: 720 * dpi / 96,
-                    y: 628 * dpi / 96,
+                    x: 776 * dpi / 96,
+                    y: 630 * dpi / 96,
                 };
                 return 0;
             }
@@ -1304,6 +1565,13 @@ pub fn run() {
         if RegisterClassW(&style) == 0 {
             return;
         }
+        let dpi = GetDpiForSystem().max(96) as i32;
+        let mut area = RECT::default();
+        let (mut width, mut height) = (1140 * dpi / 96, 760 * dpi / 96);
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0) != 0 {
+            width = width.min(area.right - area.left);
+            height = height.min(area.bottom - area.top);
+        }
         let hwnd = CreateWindowExW(
             WS_EX_CONTROLPARENT,
             class.as_ptr(),
@@ -1311,8 +1579,8 @@ pub fn run() {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1050,
-            700,
+            width,
+            height,
             null_mut(),
             null_mut(),
             instance,
@@ -1321,10 +1589,27 @@ pub fn run() {
         if hwnd.is_null() {
             return;
         }
+        for (attribute, value) in [
+            (DWMWA_CAPTION_COLOR, color::SURFACE),
+            (DWMWA_TEXT_COLOR, color::ON_SURFACE),
+        ] {
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute as u32,
+                (&value as *const COLORREF).cast(),
+                std::mem::size_of::<COLORREF>() as u32,
+            );
+        }
         let app = Box::new(RefCell::new(App::new(hwnd)));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*app as *const RefCell<App>) as isize);
         SetTimer(hwnd, TIMER, 40, None);
         ShowWindow(hwnd, SW_SHOW);
+        RedrawWindow(
+            hwnd,
+            null(),
+            null_mut(),
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        );
         SetFocus(app.borrow().host);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
